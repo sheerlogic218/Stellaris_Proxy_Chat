@@ -216,7 +216,7 @@ def test_unknown_members_are_skipped(tmp_path):
 def test_commands_registered(tmp_path):
     bot, _ = make_bot(FakeGuild([]), tmp_path)
     names = {c.name for c in bot.tree.get_commands()}
-    assert names == {"claim", "quadrant", "unclaim", "contacts", "empires", "proxychat"}
+    assert names == {"claim", "quadrant", "unclaim", "empires", "proxychat"}
     admin = bot.tree.get_command("proxychat")
     assert {c.name for c in admin.commands} == {"status", "assign", "unassign", "resync", "cleanup", "claims", "session"}
     assert {c.name for c in admin.get_command("claims").commands} == {"clear"}

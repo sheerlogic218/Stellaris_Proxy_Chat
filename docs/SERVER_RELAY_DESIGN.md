@@ -228,7 +228,7 @@ A relay can't name another guild or slot.
 
 ### 6.3 Commands
 - **Registered globally.** Slash commands are registered globally rather than with today's per-guild `copy_global_to`/`sync`.
-- **`/claim`, `/contacts`, `/empires`, `/unclaim`:** they apply to the slot of the category the command is run in, or take a `slot:` option.
+- **`/claim`, `/quadrant`, `/empires`, `/unclaim`:** they apply to the slot of the category the command is run in, or take a `slot:` option.
 - **`/proxychat setup|slot add|slot remove|host|relays|relay revoke|lease release|cleanup`:**
   - they need Manage Server or a configured admin role;
   - they're always ephemeral;

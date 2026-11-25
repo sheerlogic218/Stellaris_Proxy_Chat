@@ -499,7 +499,7 @@ class ProxyChatBot(discord.Client):
         log.info("Creating text channel %r", name)
         channel = await guild.create_text_channel(
             name, category=category, overwrites=dict(category.overwrites),
-            topic="Proxy Chat: /claim your empire, /empires, /contacts. Admins: /proxychat",
+            topic="Proxy Chat: /claim your empire, /quadrant, /empires. Admins: /proxychat",
         )
         store.owned.add(channel.id)
         store.commands_channel = channel.id
@@ -1359,21 +1359,6 @@ def register_commands(bot):
             return await interaction.response.send_message("You haven't claimed an empire.", ephemeral=True)
         bot.mark_dirty(slot)
         await interaction.response.send_message("Unclaimed.", ephemeral=True)
-
-    @tree.command(name="contacts", description="Show the empires you have communications with")
-    async def contacts(interaction: discord.Interaction):
-        slot = bot.slot_for(interaction)
-        if slot is None:
-            return await no_slot(interaction)
-        game = slot.store.current
-        cid = game.claims.get(interaction.user.id) if game else None
-        if cid is None:
-            return await interaction.response.send_message("Claim an empire first with `/claim`.", ephemeral=True)
-        names = sorted(bot.country_label(game, c) for c in game.contacts(cid))
-        body = "\n".join(f"• {n}" for n in names) or "No communications with other players yet."
-        await interaction.response.send_message(
-            f"**{bot.country_label(game, cid)}** has communications with:\n{body}", ephemeral=True
-        )
 
     # With admin roles configured, Discord shows the commands to everyone (it can't
     # filter by role on a bot's behalf) and AdminGroup.interaction_check enforces it.

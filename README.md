@@ -47,7 +47,7 @@ Background: [FINDINGS.md](FINDINGS.md) (design) and [TESTING.md](TESTING.md) (in
   the quadrant later.
 - `/empires` lists the player empires in the current game with their id numbers and
   who has claimed them. `/claim` takes a pick from the list, an id, or an exact name.
-- `/contacts` lists who you can reach. `/unclaim` undoes a claim.
+- `/unclaim` undoes a claim. Who you can reach is listed in the in-game Voice Chat menu.
 - **In game**, the Harm Relations button on a player empire is **Subspace Channel**
   (button, then the engine's envoy window, where no envoy is used, then the menu):
   - **Join their Voice Channel** moves you into their embassy, if you have comms with
