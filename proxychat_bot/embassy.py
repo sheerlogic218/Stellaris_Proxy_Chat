@@ -11,6 +11,7 @@ from dataclasses import dataclass
 
 from proxychat_core.names import MAX_NAME as MAX_CHANNEL_NAME
 from proxychat_core.names import clean_name
+from proxychat_core.state import COUNCIL_CHANNEL, GALCOM_CHANNEL, QUADRANT_CHANNELS, QUADRANTS
 
 
 @dataclass(frozen=True)
@@ -37,16 +38,53 @@ def desired_embassies(game):
 
 
 GALCOM_NAME = "Galactic Community"
+COUNCIL_NAME = "Galactic Council"
+
+
+def quadrant_name(quadrant):
+    return f"{QUADRANTS[quadrant]} Quadrant"
 
 
 def galcom_users(game):
-    """Users who may join the Galactic Community channel: claimers of member empires.
+    """Users who may join the Galactic Community channel: claimers of member empires,
+    and only while the Senate is in session (no session, no channel).
 
     The occupancy rule doesn't apply there: it's where every member meets.
     """
-    if game is None:
+    if game is None or not game.galcom_session:
         return frozenset()
     return frozenset(u for u, c in game.claims.items() if c in game.galcom)
+
+
+def council_users(game):
+    """Users who may join the Galactic Council channel: claimers of empires on the council."""
+    if game is None:
+        return frozenset()
+    return frozenset(u for u, c in game.claims.items() if c in game.council)
+
+
+def quadrant_users(game, quadrant):
+    """Users who may join a quadrant's channel: claimers of empires in that quadrant,
+    once the Galactic Community has formed."""
+    if game is None or not game.galcom_formed:
+        return frozenset()
+    return frozenset(u for u, c in game.claims.items() if game.quadrants.get(c) == quadrant)
+
+
+@dataclass(frozen=True)
+class Room:
+    """A shared channel with no occupancy rule: Galactic Community, Galactic Council, a quadrant."""
+    key: int          # its key in Game.channels
+    name: str
+    allowed_users: frozenset[int]
+
+
+def desired_rooms(game):
+    """Map Game.channels key -> Room, for every shared room someone may join right now."""
+    rooms = [Room(GALCOM_CHANNEL, GALCOM_NAME, galcom_users(game)),
+             Room(COUNCIL_CHANNEL, COUNCIL_NAME, council_users(game))]
+    rooms += [Room(key, quadrant_name(q), quadrant_users(game, q)) for q, key in QUADRANT_CHANNELS.items()]
+    return {r.key: r for r in rooms if r.allowed_users}
 
 
 def _compatible(game, a, b):

@@ -4,7 +4,8 @@ import json
 
 import pytest
 
-from proxychat_core.protocol import (Comms, CountryId, FederationAssociate, FederationJoin, FederationMember,
+from proxychat_core.protocol import (Comms, CouncilJoin, CouncilMember, CountryId, GalcomState, QuadrantJoin,
+                                     SessionBegin, SessionEnd, FederationAssociate, FederationJoin, FederationMember,
                                      GalcomJoin, GalcomMember, Hail, HailDeclined, Home, Join, Pair, SweepBegin,
                                      SweepEnd, parse_line)
 from proxychat_core.records import SPEC, RecordError, from_dict, to_dict
@@ -16,7 +17,8 @@ EVERY_KIND = [
     SweepBegin(K), SweepEnd(K), CountryId(K, 9, True, "Rocks", "Yrekkt"), Pair(3, 7), Comms(K, 1, 2),
     Hail(K, 1, 2, False, "Rocks", "Tzynn"), HailDeclined(K, 1, 2), Join(K, 1, 2), GalcomMember(4),
     Home(K, 1), GalcomJoin(K, 1), FederationMember(5, 1, "Union"), FederationAssociate(5, 2, "Union"),
-    FederationJoin(K, 1, 5, True, "Union"),
+    FederationJoin(K, 1, 5, True, "Union"), GalcomState(True, False), CouncilMember(3), SessionBegin(K),
+    SessionEnd(K), CouncilJoin(K, 2), QuadrantJoin(K, 2),
 ]
 
 

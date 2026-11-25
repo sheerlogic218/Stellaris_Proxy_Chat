@@ -239,3 +239,55 @@ def test_store_round_trip_keeps_federations(tmp_path):
     store.save()
     loaded = Store.load(tmp_path / "state.json").current
     assert loaded.federations == game.federations and loaded.fed_channels == {4: 555}
+
+
+# ---- Galactic Senate sessions, council, quadrants ------------------------------
+
+def test_senate_session_council_and_galcom_state():
+    from proxychat_core.protocol import CouncilJoin, CouncilMember, GalcomState, QuadrantJoin, SessionBegin, SessionEnd
+    from proxychat_core.state import CouncilChanged, GalcomChanged, Requested, SessionChanged
+    assert rec("GALCOM_STATE|1|0")[1] == GalcomState(True, False)
+    assert rec("GALCOM_STATE|1|") is None
+    assert rec("COUNCIL|4")[1] == CouncilMember(4)
+    assert rec(f"SESSION_BEGIN|{K}")[1] == SessionBegin(K)
+    assert rec(f"SESSION_END|{K}")[1] == SessionEnd(K)
+    assert rec(f"COUNCIL_JOIN|{K}|2")[1] == CouncilJoin(K, 2)
+    assert rec(f"QUADRANT_JOIN|{K}|2")[1] == QuadrantJoin(K, 2)
+
+    proc = Processor(Store())
+    changes = feed_all(proc, f"SWEEP_BEGIN|{K}", "GALCOM_STATE|1|0", "COUNCIL|1", f"SWEEP_END|{K}")
+    game = proc.store.current
+    assert game.galcom_formed and not game.galcom_session and game.council == {1}
+    assert GalcomChanged(K) in changes and CouncilChanged(K) in changes
+    assert not any(isinstance(c, SessionChanged) for c in changes)
+
+    assert feed_all(proc, f"SESSION_BEGIN|{K}") == [SessionChanged(K, True)]
+    assert feed_all(proc, f"SESSION_BEGIN|{K}") == []          # a second resolution: still the same session
+    assert feed_all(proc, f"SESSION_END|{K}") == [SessionChanged(K, False)]
+    # A sweep catches a session the live lines missed, and a sweep without the state line changes nothing
+    assert SessionChanged(K, True) in feed_all(proc, f"SWEEP_BEGIN|{K}", "GALCOM_STATE|1|1", "COUNCIL|1",
+                                               f"SWEEP_END|{K}")
+    assert feed_all(proc, f"SWEEP_BEGIN|{K}", "COUNCIL|1", f"SWEEP_END|{K}") == []
+    # Joining the council channel from the menu proves the seat
+    changes = feed_all(proc, f"COUNCIL_JOIN|{K}|3")
+    assert game.council == {1, 3} and Requested(CouncilJoin(K, 3)) in changes
+
+
+def test_galcom_join_from_the_menu_opens_the_session():
+    from proxychat_core.state import SessionChanged
+    proc = Processor(Store())
+    changes = feed_all(proc, f"GALCOM_JOIN|{K}|5")
+    game = proc.store.current
+    assert game.galcom_formed and game.galcom_session and SessionChanged(K, True) in changes
+
+
+def test_store_round_trip_keeps_session_council_and_quadrants(tmp_path):
+    store = Store(tmp_path / "state.json")
+    g = store.game(K)
+    g.galcom_formed, g.galcom_session, g.council = True, True, {2}
+    g.quadrants, g.galcom_return = {1: "NE", 2: "SW"}, {101: 555}
+    store.current_key = K
+    store.save()
+    g2 = Store.load(tmp_path / "state.json").current
+    assert (g2.galcom_formed, g2.galcom_session, g2.council) == (True, True, {2})
+    assert g2.quadrants == {1: "NE", 2: "SW"} and g2.galcom_return == {101: 555}

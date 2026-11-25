@@ -8,7 +8,9 @@ namespace = proxychat
 # (proxychat_contact_count = N), and the description variant for N names is shown.
 #
 # PROXYCHAT|HOME|<game key>|<id>          back to our own embassy channel
-# PROXYCHAT|GALCOM_JOIN|<game key>|<id>   into the Galactic Community channel
+# PROXYCHAT|GALCOM_JOIN|<game key>|<id>   into the Galactic Community channel (while the Senate is in session)
+# PROXYCHAT|COUNCIL_JOIN|<game key>|<id>  into the Galactic Council channel (councillors)
+# PROXYCHAT|QUADRANT_JOIN|<game key>|<id> into our quadrant's channel (picked in Discord with /claim)
 # PROXYCHAT|FED_JOIN|<game key>|<id>|<federation id>|<M or A>|<federation name>
 #     into our own federation's channel (M), or one we have association status with (A):
 #     proxychat_collect_federations saves up to 4 of those as proxychat_f1...
@@ -296,9 +298,27 @@ country_event = {
 		trigger = {
 			is_galactic_community_formed = yes
 			is_galactic_community_member = yes
+			is_voting_on_resolution = any   # only while the Senate is in session
 		}
 		hidden_effect = {
 			log = "PROXYCHAT|GALCOM_JOIN|[Root.proxychat_ka]-[Root.proxychat_kb]-[Root.proxychat_kc]|[Root.proxychat_id]"
+		}
+	}
+	option = {
+		name = proxychat.40.council
+		trigger = {
+			is_galactic_community_formed = yes
+			is_part_of_galactic_council = yes
+		}
+		hidden_effect = {
+			log = "PROXYCHAT|COUNCIL_JOIN|[Root.proxychat_ka]-[Root.proxychat_kb]-[Root.proxychat_kc]|[Root.proxychat_id]"
+		}
+	}
+	option = {
+		name = proxychat.40.quadrant
+		trigger = { is_galactic_community_formed = yes }
+		hidden_effect = {
+			log = "PROXYCHAT|QUADRANT_JOIN|[Root.proxychat_ka]-[Root.proxychat_kb]-[Root.proxychat_kc]|[Root.proxychat_id]"
 		}
 	}
 	option = {
@@ -338,5 +358,7 @@ country_event = {
 	}
 	option = {
 		name = proxychat.40.close
+		# closing the window (X / Esc) picks this, not HOME
+		default_hide_option = yes
 	}
 }

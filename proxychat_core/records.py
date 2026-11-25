@@ -13,8 +13,9 @@ out of range) is rejected with RecordError. Names are cleaned (names.clean_name)
 import re
 
 from .names import MAX_NAME, clean_name
-from .protocol import (Comms, CountryId, FederationAssociate, FederationJoin, FederationMember, GalcomJoin,
-                       GalcomMember, Hail, HailDeclined, Home, Join, Pair, SweepBegin, SweepEnd)
+from .protocol import (Comms, CouncilJoin, CouncilMember, CountryId, FederationAssociate, FederationJoin,
+                       FederationMember, GalcomJoin, GalcomMember, GalcomState, Hail, HailDeclined, Home, Join, Pair,
+                       QuadrantJoin, SessionBegin, SessionEnd, SweepBegin, SweepEnd)
 
 
 class RecordError(ValueError):
@@ -76,6 +77,12 @@ SPEC = {
     "FED": (FederationMember, {"fed": _fed, "country": _id, "name": _name}),
     "FED_ASSOC": (FederationAssociate, {"fed": _fed, "country": _id, "name": _name}),
     "FED_JOIN": (FederationJoin, {"key": _key, "country": _id, "fed": _fed, "member": _bool, "name": _name}),
+    "GALCOM_STATE": (GalcomState, {"formed": _bool, "session": _bool}),
+    "COUNCIL": (CouncilMember, {"country": _id}),
+    "SESSION_BEGIN": (SessionBegin, {"key": _key}),
+    "SESSION_END": (SessionEnd, {"key": _key}),
+    "COUNCIL_JOIN": (CouncilJoin, {"key": _key, "country": _id}),
+    "QUADRANT_JOIN": (QuadrantJoin, {"key": _key, "country": _id}),
 }
 _TYPE_OF = {cls: t for t, (cls, _) in SPEC.items()}
 # Records about two different empires, which the parser also requires to differ

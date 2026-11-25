@@ -9,6 +9,8 @@ Scenario (one in-game month per --month-seconds):
   month 6   Tzynn <-> Glebsig establish comms (Rocks still can't reach Glebsig)
   month 9   Glebsig renames to "Glebsig Union"
   month 12  Rocks and Tzynn form the "Rocky Accord" federation; Glebsig gets association status
+  month 15  the Galactic Community forms with all three; Tzynn sits on the Galactic Council
+  month 18  the Senate goes into session (a resolution is voted on) for three months
   then sweeps continue monthly until Ctrl+C
 """
 
@@ -57,9 +59,16 @@ def main():
         feds = []
         if month >= 12:
             feds = ["FED|1|1|Rocky Accord", "FED|1|2|Rocky Accord", "FED_ASSOC|1|3|Rocky Accord"]
+        formed, session = month >= 15, 18 <= month < 21
+        if month == 18:
+            out.append(line(date, f"SESSION_BEGIN|{KEY}"))
+        if month == 21:
+            out.append(line(date, f"SESSION_END|{KEY}"))
+        galcom = [f"GALCOM|{c}" for c in EMPIRES] + ["COUNCIL|2"] if formed else []
         out.append(line(date, f"SWEEP_BEGIN|{KEY}"))
+        out.append(line(date, f"GALCOM_STATE|{int(formed)}|{int(session)}"))
         out += [line(date, ids(c)) for c in EMPIRES]
-        out += [line(date, f) for f in feds]
+        out += [line(date, f) for f in feds + galcom]
         for a, b in sorted(pairs):
             out += [line(date, f"PAIR|{a}|{b}"), line(date, f"PAIR|{b}|{a}")]
         out.append(line(date, f"SWEEP_END|{KEY}"))

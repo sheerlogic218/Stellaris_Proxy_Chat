@@ -91,7 +91,12 @@ New in the mod: a **Voice Chat** button (bottom-left of the main screen, from
 | Button works with a planet/fleet selected | Yes (the effect uses `From` = player) |
 | Menu text lists player empires you have comms with | Names, or "None yet." Blank lines or literal `[Root.GetProxychatContact1]` mean the slots didn't resolve |
 | **Return to my Voice Channel** | Bot moves you to your embassy (log: `asked to return`) |
-| **Join the Galactic Community Voice Channel** | Only shown once the Galactic Community exists and you're a member. The bot creates/joins a "Galactic Community" channel |
+| **Join the Galactic Community Voice Channel** | Only shown to members while the Senate votes on a resolution. The bot creates/joins a "Galactic Community" channel |
+| Senate session starts (a resolution goes to the floor) | A day later: `SESSION_BEGIN` in game.log, a "Galactic Senate Is in Session" prompt for each member; closing it does nothing |
+| Senate session ends (vote passes, fails or is vetoed, nothing else on the floor) | A day later: `SESSION_END`; everyone in "Galactic Community" goes back to the channel they came from (or their embassy), then the channel is deleted |
+| **Join the Galactic Council Voice Channel** | Only shown to councillors. The bot creates/joins a "Galactic Council" channel |
+| **Join my Quadrant Voice Channel** | Only shown once the Galactic Community exists. Moves you into "<quadrant> Quadrant" (set with `/claim` or `/quadrant`); without a quadrant you get a DM |
+| Galactic Community forms / join a federation / gain association status / get a council seat | A day later, an in-game notification that the channel is available. Nobody is moved |
 | **Join the <federation> Voice Channel** | Only shown while you're in a federation; the option names it. Bot moves you into the federation's channel (log: `asked to join the <name> channel`) |
 | **Join the <federation> Voice Channel (associate)** | One per federation you have association status with (up to 4). Same as above |
 

@@ -19,6 +19,13 @@ Records (after the "PROXYCHAT|" marker):
   FED_ASSOC|<fid>|<id>|<federation name>  (inside a sweep: a player empire with association status)
   FED_JOIN|<key>|<id>|<fid>|<M or A>|<federation name>
                                       (asked to join a federation channel, as a Member or Associate)
+  GALCOM_STATE|<formed 0/1>|<in session 0/1>
+                                      (inside a sweep: has the Galactic Community formed, is the Senate voting)
+  COUNCIL|<id>                        (inside a sweep: a player empire on the Galactic Council)
+  SESSION_BEGIN|<key>                 (a resolution went to the Senate floor: the session is open)
+  SESSION_END|<key>                   (the Senate stopped voting: the session is over)
+  COUNCIL_JOIN|<key>|<id>             (Voice Chat menu: into the Galactic Council channel)
+  QUADRANT_JOIN|<key>|<id>            (Voice Chat menu: into our quadrant's channel)
 """
 
 import re
@@ -130,8 +137,48 @@ class FederationJoin:
     name: str
 
 
+@dataclass(frozen=True)
+class GalcomState:
+    """Inside a sweep: whether the Galactic Community exists, and whether its Senate is in session."""
+    formed: bool
+    session: bool
+
+
+@dataclass(frozen=True)
+class CouncilMember:
+    """Inside a sweep: this player empire sits on the Galactic Council."""
+    country: int
+
+
+@dataclass(frozen=True)
+class SessionBegin:
+    """The Galactic Senate is voting on a resolution."""
+    key: str
+
+
+@dataclass(frozen=True)
+class SessionEnd:
+    """The Galactic Senate is no longer voting."""
+    key: str
+
+
+@dataclass(frozen=True)
+class CouncilJoin:
+    """Voice Chat menu: into the Galactic Council channel."""
+    key: str
+    country: int
+
+
+@dataclass(frozen=True)
+class QuadrantJoin:
+    """Voice Chat menu: into the channel of our empire's quadrant."""
+    key: str
+    country: int
+
+
 Record = (SweepBegin | SweepEnd | CountryId | Pair | Comms | Hail | HailDeclined | Join
-          | GalcomMember | Home | GalcomJoin | FederationMember | FederationAssociate | FederationJoin)
+          | GalcomMember | Home | GalcomJoin | FederationMember | FederationAssociate | FederationJoin
+          | GalcomState | CouncilMember | SessionBegin | SessionEnd | CouncilJoin | QuadrantJoin)
 
 
 def _id(text):
@@ -143,6 +190,11 @@ def _id(text):
 def _key(text):
     text = text.strip()
     return text if re.fullmatch(r"\d+-\d+-\d+", text) else None
+
+
+# Voice Chat menu requests that carry just the game key and the empire
+_COUNTRY_REQUESTS = {"HOME": Home, "GALCOM_JOIN": GalcomJoin, "COUNCIL_JOIN": CouncilJoin,
+                     "QUADRANT_JOIN": QuadrantJoin}
 
 
 def parse_line(line):
@@ -186,10 +238,22 @@ def parse_line(line):
         country = _id(args[0])
         if country is not None:
             record = GalcomMember(country)
-    elif kind in ("HOME", "GALCOM_JOIN") and len(args) >= 2:
+    elif kind in _COUNTRY_REQUESTS and len(args) >= 2:
         key, country = _key(args[0]), _id(args[1])
         if key and country is not None:
-            record = (Home if kind == "HOME" else GalcomJoin)(key, country)
+            record = _COUNTRY_REQUESTS[kind](key, country)
+    elif kind in ("SESSION_BEGIN", "SESSION_END") and len(args) >= 1:
+        key = _key(args[0])
+        if key:
+            record = SessionBegin(key) if kind == "SESSION_BEGIN" else SessionEnd(key)
+    elif kind == "GALCOM_STATE" and len(args) >= 2:
+        flags = [a.strip() for a in args[:2]]
+        if all(f in ("0", "1") for f in flags):
+            record = GalcomState(flags[0] == "1", flags[1] == "1")
+    elif kind == "COUNCIL" and len(args) >= 1:
+        country = _id(args[0])
+        if country is not None:
+            record = CouncilMember(country)
     elif kind in ("FED", "FED_ASSOC") and len(args) >= 3:
         fed, country = _id(args[0]), _id(args[1])
         if fed and country is not None:   # fed 0 = the federation had no id yet

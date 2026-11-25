@@ -5,7 +5,9 @@ and associates, and acts on the in-game menus: "Join their Voice Channel" moves 
 caller into that empire's embassy, "Join the <federation> Voice Channel" into a
 federation's channel, an accepted private call gets a temporary channel for the two
 empires that is deleted once it's empty, and the Voice Chat button's menu moves
-players back to their own embassy or into the Galactic Community or a federation channel.
+players back to their own embassy or into the Galactic Community, Galactic Council,
+quadrant or a federation channel. The Galactic Community channel exists only while the
+Senate is in session; when it ends, everyone in it goes back where they came from.
 
 The bot serves one or more slots (see slots.py): a category hosting one game. In
 local mode there's one, from config.toml, fed by game.log on this PC.
@@ -13,8 +15,8 @@ local mode there's one, from config.toml, fed by game.log on this PC.
 Within a slot's category the bot can share space with the server's own channels:
 it only ever deletes, renames or reorders channels that slot created itself
 (Store.owned). Its channels sit together at the bottom of the category: the
-Galactic Community first, then federations and embassies, each alphabetically,
-then any live calls.
+Galactic Community, Galactic Council and quadrants first, then federations and
+embassies, each alphabetically, then any live calls.
 """
 
 import asyncio
@@ -25,12 +27,14 @@ import discord
 from discord import app_commands
 
 from proxychat_core.names import clean_name
-from proxychat_core.protocol import FederationJoin, GalcomJoin, Home, Join
+from proxychat_core.protocol import CouncilJoin, FederationJoin, GalcomJoin, Home, Join, QuadrantJoin
 from proxychat_core.source import LocalLogSource
-from proxychat_core.state import (GALCOM_CHANNEL, CountriesChanged, FederationsChanged, GalcomChanged, GameSwitched,
-                                  Hailed, PairsChanged, Requested)
+from proxychat_core.state import (COUNCIL_CHANNEL, GALCOM_CHANNEL, QUADRANT_CHANNELS, QUADRANTS, CouncilChanged,
+                                  CountriesChanged, FederationsChanged, GalcomChanged, GameSwitched, Hailed,
+                                  PairsChanged, Requested, SessionChanged)
 
-from .embassy import GALCOM_NAME, desired_embassies, desired_federations, galcom_users, resolve_occupancy
+from .embassy import (COUNCIL_NAME, GALCOM_NAME, desired_embassies, desired_federations, desired_rooms, quadrant_name,
+                      resolve_occupancy)
 from .slots import GuildSettings, Slot, check_distinct, local_slot_settings
 
 log = logging.getLogger("proxychat")
@@ -206,7 +210,21 @@ class ProxyChatBot(discord.Client):
             elif isinstance(change, GalcomChanged):
                 game = store.games[change.key]
                 members = ", ".join(self.country_label(game, c) for c in sorted(game.galcom)) or "none"
-                log.info("Galactic Community player members: %s", members)
+                log.info("Galactic Community %s; player members: %s",
+                         "formed" if game.galcom_formed else "not formed", members)
+            elif isinstance(change, CouncilChanged):
+                game = store.games[change.key]
+                members = ", ".join(self.country_label(game, c) for c in sorted(game.council)) or "none"
+                log.info("Galactic Council player members: %s", members)
+            elif isinstance(change, SessionChanged):
+                if change.open:
+                    log.info("The Galactic Senate is in session: the %s channel is open", GALCOM_NAME)
+                    await self.post(f"🏛️ The Galactic Senate is in session: the **{GALCOM_NAME}** voice "
+                                    "channel is open to member empires until the vote ends.", slot)
+                else:
+                    log.info("The Galactic Senate session is over: everyone goes back where they were")
+                    await self.post(f"🏛️ The Galactic Senate session is over: the **{GALCOM_NAME}** voice "
+                                    "channel has closed.", slot)
             elif isinstance(change, FederationsChanged):
                 game = store.games[change.key]
                 for fed in sorted(game.federations.values(), key=lambda f: f.id):
@@ -234,6 +252,12 @@ class ProxyChatBot(discord.Client):
                     log.info("%s asked to join the %s channel", self.country_label(game, r.country),
                              clean_name(r.name, "federation"))
                     await self.handle_federation(r.key, r.country, r.fed, slot)
+                elif isinstance(r, CouncilJoin):
+                    log.info("%s asked to join the %s channel", self.country_label(game, r.country), COUNCIL_NAME)
+                    await self.handle_council(r.key, r.country, slot)
+                elif isinstance(r, QuadrantJoin):
+                    log.info("%s asked to join their quadrant's channel", self.country_label(game, r.country))
+                    await self.handle_quadrant(r.key, r.country, slot)
                 else:
                     log.info("%s ignored a call from %s",
                              self.country_label(game, r.target), self.country_label(game, r.caller))
@@ -498,9 +522,11 @@ class ProxyChatBot(discord.Client):
         if category is None:
             return None
         kinds = {}
+        rooms = {GALCOM_CHANNEL: GALCOM_NAME, COUNCIL_CHANNEL: COUNCIL_NAME}
+        rooms.update({key: quadrant_name(q) for q, key in QUADRANT_CHANNELS.items()})
         for game in store.games.values():
             for key, cid in game.channels.items():
-                kinds[cid] = GALCOM_NAME if key == GALCOM_CHANNEL else "Embassy"
+                kinds[cid] = rooms.get(key, "Embassy")
             for cid in game.fed_channels.values():
                 kinds[cid] = "Federation"
         for cid in slot.calls:
@@ -537,6 +563,7 @@ class ProxyChatBot(discord.Client):
                 game.claims.clear()
                 game.channels.clear()
                 game.fed_channels.clear()
+                game.galcom_return.clear()
             slot.calls.clear()
             deleted = 0
             for channel_id in sorted(store.owned):
@@ -590,6 +617,29 @@ class ProxyChatBot(discord.Client):
             log.info("Slot %s: session ended (%d claim(s) cleared)", slot.id, cleared)
         self.mark_dirty(slot)
         return to_remove, cleared
+
+    async def start_session(self, slot=None):
+        """Start a session by hand: unpause and remake every channel now, from the claims.
+
+        Returns the number of voice channels the bot has afterwards, or None when no
+        game is tracked yet (or the bot can't act in this server).
+        """
+        slot = self._slot(slot)
+        store = slot.store
+        if store.current is None:
+            return None
+        async with slot.lock:
+            guild = self.get_guild(slot.guild_id)
+            if guild is None or self.refused_permissions(guild):
+                return None
+            if store.paused:
+                log.info("Slot %s: session started by an admin", slot.id)
+            store.paused = False
+            # Fresh member lookups, as /proxychat resync does
+            self._members = {k: v for k, v in self._members.items() if k[0] != slot.guild_id}
+            await self.reconcile(slot)
+            store.save()
+            return len([c for c in store.owned if c != store.commands_channel])
 
     async def arrange(self, guild, category, ordered, slot=None):
         """Put our channels, in this order, after the server's own voice channels.
@@ -671,9 +721,10 @@ class ProxyChatBot(discord.Client):
             except discord.Forbidden as e:
                 self.refused(channel, "update", e)
 
-        galcom = await self.reconcile_galcom(guild, category, game, slot)
-        if galcom is not None:
-            keep.add(galcom.id)
+        if game is not None:
+            await self.return_from_galcom(guild, game, slot)
+        rooms = await self.reconcile_rooms(guild, category, game, slot)
+        keep.update(c.id for _, c in rooms)
         federations = await self.reconcile_federations(guild, category, game, slot)
         keep.update(c.id for _, c in federations)
 
@@ -716,15 +767,16 @@ class ProxyChatBot(discord.Client):
         embassies.sort(key=lambda e: (e[0].casefold(), e[1].id))
         federations.sort(key=lambda e: (e[0].casefold(), e[1].id))
         calls.sort(key=lambda c: (c.name.casefold(), c.id))
-        ordered = ([galcom] if galcom else []) + [c for _, c in federations] + [c for _, c in embassies] + calls
+        ordered = [c for _, c in rooms] + [c for _, c in federations] + [c for _, c in embassies] + calls
         await self.arrange(guild, category, [c for c in ordered if self.ours(c, slot)], slot)
 
         # Forget channel ids for rooms that shouldn't exist (also while paused: their
         # channels go above, or once they empty, and are recreated when it resumes)
         record = store.current
         if record:
+            room_keys = {key for key, _ in rooms}
             stale = [c for c in record.channels
-                     if c not in desired and not (c == GALCOM_CHANNEL and galcom)
+                     if c not in desired and c not in room_keys
                      and not self._still_there(guild, record.channels[c], slot)]
             for c in stale:
                 del record.channels[c]
@@ -743,15 +795,47 @@ class ProxyChatBot(discord.Client):
         channel = guild.get_channel(channel_id)
         return channel is not None and self.ours(channel, slot) and bool(self.occupants(guild, channel))
 
-    async def reconcile_galcom(self, guild, category, game, slot=None):
-        """The Galactic Community channel: exists while a member empire is claimed.
+    async def reconcile_rooms(self, guild, category, game, slot=None):
+        """The shared rooms, in channel order: the Galactic Community (while the Senate is in
+        session), the Galactic Council, then the quadrants. Each exists while someone may join it.
 
-        Returns the channel, or None when there shouldn't be one.
+        Returns [(key in Game.channels, channel)].
         """
-        users = galcom_users(game)
-        if not users:
-            return None
-        return await self.reconcile_room(guild, category, game.channels, GALCOM_CHANNEL, GALCOM_NAME, users, slot)
+        rooms = []
+        for key, room in desired_rooms(game).items():
+            channel = await self.reconcile_room(guild, category, game.channels, key, room.name,
+                                                room.allowed_users, slot)
+            rooms.append((key, channel))
+        return rooms
+
+    async def return_from_galcom(self, guild, game, slot):
+        """Out of session: everyone still in the Galactic Community channel goes back to the
+        voice channel they were in before, else to their own embassy, else is disconnected."""
+        if game.galcom_session:
+            return
+        channel = guild.get_channel(game.channels.get(GALCOM_CHANNEL, 0))
+        if channel is not None and self.ours(channel, slot):
+            for m in self.occupants(guild, channel):
+                dest = guild.get_channel(game.galcom_return.get(m.id, 0))
+                if getattr(dest, "type", None) not in VOICE_TYPES or dest.id == channel.id:
+                    country = game.claims.get(m.id)
+                    dest = guild.get_channel(game.channels.get(country, 0)) if country is not None else None
+                    if not self.ours(dest, slot):
+                        dest = None
+                where = f"{dest.name!r}" if dest is not None else "nowhere (disconnected)"
+                log.info("Senate session over: moving %s back to %s", m, where)
+                try:
+                    await m.move_to(dest)
+                except discord.HTTPException:
+                    try:
+                        await m.move_to(None)   # can't go back there: out of the closing channel at least
+                    except discord.HTTPException as e:
+                        self.refused(channel, "move members out of", e)
+                if dest is not None:
+                    self._joined[m.id] = time.monotonic()
+        if game.galcom_return:
+            game.galcom_return.clear()
+            slot.store.save()
 
     async def reconcile_federations(self, guild, category, game, slot=None):
         """One channel per federation with a claimed member, for its members and associates.
@@ -922,7 +1006,43 @@ class ProxyChatBot(discord.Client):
             self.wake(slot)
 
     async def handle_galcom(self, key, country, slot=None):
-        """Voice Chat menu "Join the Galactic Community Voice Channel"."""
+        """Voice Chat menu (or the Senate's session prompt) "Join the Galactic Community Voice Channel".
+
+        Open only while the Senate is in session; where each player came from is noted, so
+        they go back there when the session ends.
+        """
+        def note(guild, game, user):
+            m = guild.get_member(user)
+            here = m.voice.channel if m is not None and m.voice is not None else None
+            if here is not None and here.id != game.channels.get(GALCOM_CHANNEL):
+                game.galcom_return[user] = here.id
+
+        await self.handle_room(key, country, GALCOM_CHANNEL, GALCOM_NAME, slot, before_move=note,
+                               closed="The **Galactic Community** voice channel is only open while the "
+                                      "Galactic Senate is in session.")
+
+    async def handle_council(self, key, country, slot=None):
+        """Voice Chat menu "Join the Galactic Council Voice Channel"."""
+        await self.handle_room(key, country, COUNCIL_CHANNEL, COUNCIL_NAME, slot,
+                               closed="The **Galactic Council** voice channel is for empires on the council.")
+
+    async def handle_quadrant(self, key, country, slot=None):
+        """Voice Chat menu "Join my quadrant's Voice Channel"."""
+        slot = self._slot(slot)
+        game = slot.store.games.get(key)
+        quadrant = game.quadrants.get(country) if game is not None else None
+        if quadrant is None:
+            if game is not None and key == slot.store.current_key:
+                guild = self.get_guild(slot.guild_id)
+                for u in sorted(game.claimers(country)):
+                    await self.tell(guild, u, "Your empire has no quadrant yet. Pick one with `/quadrant` "
+                                              "to get into its voice channel.")
+            return
+        await self.handle_room(key, country, QUADRANT_CHANNELS[quadrant], quadrant_name(quadrant), slot,
+                               closed="The quadrant voice channels open once the Galactic Community has formed.")
+
+    async def handle_room(self, key, country, room_key, name, slot=None, *, closed, before_move=None):
+        """Move an empire's players into a shared room (Game.channels[room_key]) if it's open to them."""
         slot = self._slot(slot)
         async with slot.lock:
             guild, game = self._request_context(slot, key)
@@ -930,15 +1050,23 @@ class ProxyChatBot(discord.Client):
                 return
             users = sorted(game.claimers(country))
             if not users:
-                log.info("Galactic Community join from %s ignored: nobody has claimed it with /claim",
-                         self.country_label(game, country))
+                log.info("%s join from %s ignored: nobody has claimed it with /claim",
+                         name, self.country_label(game, country))
                 return
             await self.reconcile(slot)
-            channel = guild.get_channel(game.channels.get(GALCOM_CHANNEL, 0))
-            if not self.ours(channel, slot):
+            room = desired_rooms(game).get(room_key)
+            channel = guild.get_channel(game.channels.get(room_key, 0))
+            if room is None or not self.ours(channel, slot):
+                for u in users:
+                    await self.tell(guild, u, closed)
                 return
             for u in users:
-                await self.bring(guild, u, channel, f"You asked to join the {GALCOM_NAME} voice channel.")
+                if u not in room.allowed_users:
+                    continue
+                if before_move is not None:
+                    before_move(guild, game, u)
+                await self.bring(guild, u, channel, f"You asked to join the **{name}** voice channel.")
+            slot.store.save()
             self.wake(slot)
 
     async def handle_federation(self, key, country, fed, slot=None):
@@ -1007,6 +1135,19 @@ class ProxyChatBot(discord.Client):
 
     # ---- voice occupancy ------------------------------------------------
 
+    def note_galcom_return(self, member, before, after):
+        """Someone moved into a Galactic Community channel (by the bot or by hand): remember
+        where they came from, so they go back there when the Senate session ends."""
+        slot = self.slot_owning(after)
+        game = slot.store.current if slot is not None else None
+        if game is None or after.id != game.channels.get(GALCOM_CHANNEL):
+            return
+        if before is not None:
+            game.galcom_return[member.id] = before.id
+        else:
+            game.galcom_return.pop(member.id, None)   # joined from outside voice: back to their embassy
+        slot.store.save()
+
     def in_category(self, channel):
         """Whether channel is one of the bot's (a category may hold the server's own channels too)."""
         return self.slot_owning(channel) is not None
@@ -1018,6 +1159,7 @@ class ProxyChatBot(discord.Client):
             self._joined[member.id] = time.monotonic()
         else:
             self._joined.pop(member.id, None)
+        self.note_galcom_return(member, before.channel, after.channel)
         for channel in (before.channel, after.channel):
             slot = self.slot_owning(channel)
             if slot is not None:
@@ -1084,6 +1226,14 @@ def name_of(channel):
 
 
 NO_SLOT = ("Run this in a channel inside a Proxy Chat category, so the bot knows which game you mean.")
+
+QUADRANT_CHOICES = [app_commands.Choice(name=name, value=q) for q, name in QUADRANTS.items()]
+
+
+def quadrant_when(game):
+    if game.galcom_formed:
+        return "Its quadrant voice channel is open: join it from the in-game Voice Chat menu."
+    return "Quadrant voice channels open once the Galactic Community forms."
 
 
 def register_commands(bot):
@@ -1154,9 +1304,11 @@ def register_commands(bot):
         )
 
     @tree.command(name="claim", description="Link yourself to your empire in the current Stellaris game")
-    @app_commands.describe(empire="Your empire")
+    @app_commands.describe(empire="Your empire",
+                           quadrant="The galaxy quadrant your empire is in (for its quadrant voice channel)")
     @app_commands.autocomplete(empire=empire_autocomplete)
-    async def claim(interaction: discord.Interaction, empire: str):
+    @app_commands.choices(quadrant=QUADRANT_CHOICES)
+    async def claim(interaction: discord.Interaction, empire: str, quadrant: app_commands.Choice[str]):
         slot = bot.slot_for(interaction)
         if slot is None:
             return await no_slot(interaction)
@@ -1170,11 +1322,31 @@ def register_commands(bot):
                 ephemeral=True,
             )
         game.claims[interaction.user.id] = cid
+        game.quadrants[cid] = quadrant.value
         bot.mark_dirty(slot)
         when = ("It will appear when the game is played again." if slot.store.paused
                 else "Your embassy channel will appear shortly.")
         await interaction.response.send_message(
-            f"You are now **{_country_choice(game, cid)}**. {when}", ephemeral=True,
+            f"You are now **{_country_choice(game, cid)}**, in the **{QUADRANTS[quadrant.value]}** quadrant. "
+            f"{when} {quadrant_when(game)}", ephemeral=True,
+        )
+
+    @tree.command(name="quadrant", description="Change the galaxy quadrant of the empire you claimed")
+    @app_commands.describe(quadrant="The galaxy quadrant your empire is in")
+    @app_commands.choices(quadrant=QUADRANT_CHOICES)
+    async def quadrant_cmd(interaction: discord.Interaction, quadrant: app_commands.Choice[str]):
+        slot = bot.slot_for(interaction)
+        if slot is None:
+            return await no_slot(interaction)
+        game = slot.store.current
+        cid = game.claims.get(interaction.user.id) if game else None
+        if cid is None:
+            return await interaction.response.send_message("Claim an empire first with `/claim`.", ephemeral=True)
+        game.quadrants[cid] = quadrant.value
+        bot.mark_dirty(slot)
+        await interaction.response.send_message(
+            f"**{bot.country_label(game, cid)}** is now in the **{QUADRANTS[quadrant.value]}** quadrant. "
+            f"{quadrant_when(game)}", ephemeral=True,
         )
 
     @tree.command(name="unclaim", description="Unlink yourself from your empire")
@@ -1231,7 +1403,12 @@ def register_commands(bot):
         for cid in sorted(game.countries):
             users = ", ".join(f"<@{u}>" for u in sorted(game.claimers(cid))) or "unclaimed"
             contacts_ = ", ".join(bot.country_label(game, c) for c in sorted(game.contacts(cid))) or "none"
-            lines.append(f"**{_country_choice(game, cid)}**: {users}, comms with {contacts_}")
+            where = QUADRANTS.get(game.quadrants.get(cid), "no quadrant")
+            council = ", on the Galactic Council" if cid in game.council else ""
+            lines.append(f"**{_country_choice(game, cid)}**: {users} ({where}{council}), comms with {contacts_}")
+        if game.galcom_formed:
+            lines.append("Galactic Community: " + ("**Senate in session**" if game.galcom_session
+                                                   else "Senate not in session"))
         for fed in sorted(game.federations.values(), key=lambda f: f.name.casefold()):
             members = ", ".join(bot.country_label(game, c) for c in sorted(fed.members)) or "no players"
             assoc = ", ".join(bot.country_label(game, c) for c in sorted(fed.associates))
@@ -1243,7 +1420,10 @@ def register_commands(bot):
 
     @admin.command(name="assign", description="Link a user to an empire (also allows shared empires)")
     @app_commands.autocomplete(empire=empire_autocomplete)
-    async def assign(interaction: discord.Interaction, user: discord.Member, empire: str):
+    @app_commands.describe(quadrant="The empire's galaxy quadrant (leave off to keep it as it is)")
+    @app_commands.choices(quadrant=QUADRANT_CHOICES)
+    async def assign(interaction: discord.Interaction, user: discord.Member, empire: str,
+                     quadrant: app_commands.Choice[str] | None = None):
         slot = bot.slot_for(interaction)
         if slot is None:
             return await no_slot(interaction)
@@ -1251,6 +1431,8 @@ def register_commands(bot):
         if error:
             return await interaction.response.send_message(error, ephemeral=True)
         game.claims[user.id] = cid
+        if quadrant is not None:
+            game.quadrants[cid] = quadrant.value
         bot.mark_dirty(slot)
         await interaction.response.send_message(
             f"{user.mention} is now **{_country_choice(game, cid)}**.",
@@ -1350,6 +1532,25 @@ def register_commands(bot):
         await interaction.followup.send(
             f"Session ended: {to_remove} channel(s) will be removed.{extra} They come back when the game "
             "sends its next event.", ephemeral=True)
+
+    @session.command(name="start", description="Start the session: remake every voice channel now, from the claims")
+    async def session_start(interaction: discord.Interaction):
+        slot = bot.slot_for(interaction)
+        if slot is None:
+            return await no_slot(interaction)
+        if slot.store.current is None:
+            return await interaction.response.send_message(
+                "No game is being tracked yet. Load a game with the mod and wait for the monthly sweep.",
+                ephemeral=True)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        count = await bot.start_session(slot)
+        if count is None:
+            return await interaction.followup.send(
+                "The session couldn't start: the bot can't act in this server right now. Check the bot's console "
+                "or `/proxychat status`.", ephemeral=True)
+        claims = len(slot.store.current.claims)
+        await interaction.followup.send(
+            f"Session started: {count} voice channel(s) ready for {claims} claim(s).", ephemeral=True)
 
     admin.add_command(claims)
     admin.add_command(session)

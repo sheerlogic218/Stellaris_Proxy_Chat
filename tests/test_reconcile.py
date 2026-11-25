@@ -216,11 +216,11 @@ def test_unknown_members_are_skipped(tmp_path):
 def test_commands_registered(tmp_path):
     bot, _ = make_bot(FakeGuild([]), tmp_path)
     names = {c.name for c in bot.tree.get_commands()}
-    assert names == {"claim", "unclaim", "contacts", "empires", "proxychat"}
+    assert names == {"claim", "quadrant", "unclaim", "contacts", "empires", "proxychat"}
     admin = bot.tree.get_command("proxychat")
     assert {c.name for c in admin.commands} == {"status", "assign", "unassign", "resync", "cleanup", "claims", "session"}
     assert {c.name for c in admin.get_command("claims").commands} == {"clear"}
-    assert {c.name for c in admin.get_command("session").commands} == {"end"}
+    assert {c.name for c in admin.get_command("session").commands} == {"end", "start"}
 
 
 def abc_setup(tmp_path):
@@ -379,12 +379,14 @@ def test_galcom_channel_for_claimed_members_only(tmp_path):
     guild, bot, game, _ = abc_setup(tmp_path)
     assert GALCOM not in voice_channels(guild)       # no members yet
     game.galcom = {1, 3}                              # Rocks and Glebsig, who haven't met
+    game.galcom_session = True
     asyncio.run(bot.reconcile())
     channel = voice_channels(guild)[GALCOM]
     assert allowed(channel) == {999, 101, 103}       # no occupancy rule here
     # Rocks leaves the Galactic Community while sitting in the channel
     channel.join(guild.members[101])
     game.galcom = {3}
+    game.galcom_session = True
     asyncio.run(bot.reconcile())
     assert guild.members[101].voice_channel is None
     assert allowed(channel) == {999, 103}
@@ -411,6 +413,7 @@ def test_home_when_not_in_voice_sends_link(tmp_path):
 def test_galcom_join_moves_member_in(tmp_path):
     guild, bot, game, _ = abc_setup(tmp_path)
     game.galcom = {1}
+    game.galcom_session = True
     in_lobby(guild, 101)
     asyncio.run(bot.handle_galcom(K, 1))
     assert guild.members[101].voice_channel is voice_channels(guild)[GALCOM]
@@ -439,6 +442,7 @@ def test_shared_category_keeps_server_channels(tmp_path):
     guild, bot, game, cat, server_channels = stellaris_server(tmp_path)
     game.claims = {103: 3, 101: 1, 102: 2}
     game.galcom = {1}
+    game.galcom_session = True
     asyncio.run(bot.reconcile())
 
     assert len(guild.categories) == 1                 # no extra category created
@@ -622,6 +626,7 @@ def test_cleanup_removes_empire_channels_and_keeps_the_rest(tmp_path):
     guild, bot, game, cat, server_channels = stellaris_server(tmp_path)
     game.claims = {101: 1, 102: 2, 103: 3}
     game.galcom = {1}
+    game.galcom_session = True
     asyncio.run(bot.reconcile())
     in_lobby(guild, 101, 102)
     asyncio.run(bot.handle_call(K, 1, 2))
@@ -702,6 +707,7 @@ def full_server(tmp_path):
     loose = guild._add(FakeChannel(guild, "Loose VC", discord.ChannelType.voice))
     game.claims = {101: 1, 102: 2, 103: 3}
     game.galcom = {1}
+    game.galcom_session = True
     asyncio.run(bot.reconcile())
     protected = [cat, other_cat, general_vc, loose, *server_channels]
     return guild, bot, game, cat, protected
@@ -919,6 +925,7 @@ def test_federation_channels_sit_between_galcom_and_embassies(tmp_path):
     from proxychat_core.state import Federation
     game.claims = {101: 1, 102: 2, 103: 3}
     game.galcom = {1}
+    game.galcom_session = True
     game.federations = {4: Federation(4, "Zeta Pact", {3}), 5: Federation(5, "Alpha League", {1})}
     asyncio.run(bot.reconcile())
     assert order(cat) == ["Stellaris Lounge", "LFG", GALCOM, "Alpha League", "Zeta Pact",
@@ -996,3 +1003,126 @@ def test_cleanup_preview_when_category_missing(tmp_path):
     guild, bot, game, cat, _ = stellaris_server(tmp_path)
     set_slot(bot, category_id=999999)
     assert asyncio.run(bot.cleanup_plan()) is None
+
+
+# ---- Galactic Senate sessions, Galactic Council, quadrants ---------------------
+
+COUNCIL = "Galactic Council"
+
+
+def test_galcom_channel_only_while_the_senate_is_in_session(tmp_path):
+    guild, bot, game, _ = abc_setup(tmp_path)
+    game.galcom_formed, game.galcom = True, {1, 3}
+    asyncio.run(bot.reconcile())
+    assert GALCOM not in voice_channels(guild)
+    # Asking to join outside a session gets an explanation, not a channel
+    in_lobby(guild, 101)
+    asyncio.run(bot.handle_galcom(K, 1))
+    assert GALCOM not in voice_channels(guild)
+    assert "in session" in guild.members[101].dms[-1]
+
+    game.galcom_session = True
+    asyncio.run(bot.reconcile())
+    assert allowed(voice_channels(guild)[GALCOM]) == {999, 101, 103}
+
+
+def test_session_end_returns_everyone_where_they_were(tmp_path):
+    guild, bot, game, tzynn = abc_setup(tmp_path)
+    game.galcom_formed, game.galcom_session, game.galcom = True, True, {1, 2, 3}
+    lobby = in_lobby(guild, 101)
+    tzynn.join(guild.members[102])
+    asyncio.run(bot.handle_galcom(K, 1))         # from the lobby
+    asyncio.run(bot.handle_galcom(K, 2))         # from Tzynn's embassy
+    galcom = voice_channels(guild)[GALCOM]
+    galcom.join(guild.members[103])              # straight in from outside voice: no channel to go back to
+    assert len(galcom.members) == 3
+
+    game.galcom_session = False
+    asyncio.run(bot.reconcile())
+    assert guild.members[101].voice_channel is lobby
+    assert guild.members[102].voice_channel is tzynn
+    assert guild.members[103].voice_channel is voice_channels(guild)["Glebsig"]   # their own embassy
+    assert game.galcom_return == {}
+    asyncio.run(bot.reconcile())
+    assert GALCOM not in voice_channels(guild)
+
+
+def test_council_channel_for_councillors_only(tmp_path):
+    guild, bot, game, _ = abc_setup(tmp_path)
+    game.council = {2, 3}
+    asyncio.run(bot.reconcile())
+    assert allowed(voice_channels(guild)[COUNCIL]) == {999, 102, 103}
+    in_lobby(guild, 101, 102)
+    asyncio.run(bot.handle_council(K, 1))          # Rocks has no seat: stays put
+    asyncio.run(bot.handle_council(K, 2))
+    assert guild.members[101].voice_channel.name == "Lobby"
+    assert guild.members[102].voice_channel is voice_channels(guild)[COUNCIL]
+    # Tzynn loses its seat while sitting in the channel: disconnected
+    game.council = {3}
+    asyncio.run(bot.reconcile())
+    assert guild.members[102].voice_channel is None
+    # No claimed councillors left: the channel goes
+    game.council = set()
+    asyncio.run(bot.reconcile())
+    assert COUNCIL not in voice_channels(guild)
+
+
+def test_quadrant_channels_open_when_the_community_forms(tmp_path):
+    guild, bot, game, _ = abc_setup(tmp_path)
+    game.quadrants = {1: "NE", 2: "NE", 3: "SW"}
+    asyncio.run(bot.reconcile())
+    assert "North East Quadrant" not in voice_channels(guild)
+    game.galcom_formed = True
+    asyncio.run(bot.reconcile())
+    rooms = voice_channels(guild)
+    assert allowed(rooms["North East Quadrant"]) == {999, 101, 102}
+    assert allowed(rooms["South West Quadrant"]) == {999, 103}
+    assert "North West Quadrant" not in rooms and "South East Quadrant" not in rooms
+    in_lobby(guild, 103)
+    asyncio.run(bot.handle_quadrant(K, 3))
+    assert guild.members[103].voice_channel is rooms["South West Quadrant"]
+
+
+def test_quadrant_join_without_a_quadrant_explains(tmp_path):
+    guild, bot, game, _ = abc_setup(tmp_path)
+    game.galcom_formed = True
+    asyncio.run(bot.handle_quadrant(K, 1))
+    assert "/quadrant" in guild.members[101].dms[-1]
+
+
+def test_shared_rooms_order(tmp_path):
+    guild, bot, game, cat, _ = stellaris_server(tmp_path)
+    game.claims = {101: 1, 102: 2, 103: 3}
+    game.galcom_formed, game.galcom_session, game.galcom, game.council = True, True, {1}, {2}
+    game.quadrants = {1: "SW", 3: "NE"}
+    asyncio.run(bot.reconcile())
+    assert order(cat) == ["Stellaris Lounge", "LFG", GALCOM, COUNCIL, "North East Quadrant",
+                          "South West Quadrant", "Glebsig", "Rocks", "Tzynn Empire"]
+
+
+# ---- between sessions: session end, then session start --------------------------
+
+def test_session_start_remakes_everything_after_session_end(tmp_path):
+    guild, bot, game, cat, server_channels = stellaris_server(tmp_path)
+    game.claims = {101: 1, 102: 2, 103: 3}
+    game.galcom_formed, game.council, game.quadrants = True, {2}, {1: "NE"}
+    asyncio.run(bot.reconcile())
+    before = set(voice_channels(guild))
+
+    asyncio.run(bot.end_session())
+    asyncio.run(bot.reconcile())
+    assert set(voice_channels(guild)) == {"Stellaris Lounge", "LFG"}
+    assert game.claims == {101: 1, 102: 2, 103: 3} and bot.store.paused
+
+    count = asyncio.run(bot.start_session())
+    assert count == 5 and not bot.store.paused          # 3 embassies, council, quadrant
+    assert set(voice_channels(guild)) == before
+    assert allowed(voice_channels(guild)["Rocks"]) == {999, 101, 102}
+    assert all(c.id in guild.channels for c in server_channels)
+
+
+def test_session_start_without_a_game(tmp_path):
+    guild = FakeGuild([101])
+    bot, game = make_bot(guild, tmp_path)
+    bot.store.current_key = None
+    assert asyncio.run(bot.start_session()) is None

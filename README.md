@@ -41,8 +41,10 @@ Background: [FINDINGS.md](FINDINGS.md) (design) and [TESTING.md](TESTING.md) (in
 ## Playing
 
 - Everyone enables **Proxy Chat** in their playset. The host runs the bot.
-- After the first in-game month, each player runs `/claim` and picks their empire.
-  Their embassy channel appears in the **Proxy Chat** category.
+- After the first in-game month, each player runs `/claim` and picks their empire
+  and its galaxy quadrant (North East, North West, South East or South West).
+  Their embassy channel appears in the **Proxy Chat** category. `/quadrant` changes
+  the quadrant later.
 - `/empires` lists the player empires in the current game with their id numbers and
   who has claimed them. `/claim` takes a pick from the list, an id, or an exact name.
 - `/contacts` lists who you can reach. `/unclaim` undoes a claim.
@@ -62,12 +64,27 @@ Background: [FINDINGS.md](FINDINGS.md) (design) and [TESTING.md](TESTING.md) (in
 - **Voice Chat button** (bottom-left of the main screen) opens a menu that lists
   the player empires you have communications with, plus:
   - **Return to my Voice Channel**: back to your own embassy.
-  - **Join the Galactic Community Voice Channel** (only shown while the Galactic
-    Community exists and you're a member). The **Galactic Community** channel is
-    open to every claimed member empire. The occupancy rule doesn't apply there.
+  - **Join the Galactic Community Voice Channel** (only shown to members while the
+    Galactic Senate is in session, meaning a resolution is on the floor being voted
+    on). The **Galactic Community** channel exists only during a session and is open
+    to every claimed member empire. The occupancy rule doesn't apply there. When a
+    session starts, every member gets an in-game prompt asking whether to join (closing
+    it does nothing). When the vote ends, everyone in the channel goes back to the
+    voice channel they came from, or to their own embassy if they joined from outside voice.
+  - **Join the Galactic Council Voice Channel** (only shown to empires on the
+    Galactic Council). The **Galactic Council** channel is open to every claimed
+    councillor.
+  - **Join my Quadrant Voice Channel** (only shown once the Galactic Community has
+    formed). Each quadrant with a claimed empire gets a channel, e.g. **North East
+    Quadrant**, open to the claimed empires in that quadrant.
   - **Join the <federation> Voice Channel** for your own federation, and
     **Join the <federation> Voice Channel (associate)** for up to 4 federations you
     have association status with.
+- **"Now available" notifications:** when the Galactic Community forms (quadrant
+  channels), or your empire joins a federation, gains association status with one, or
+  takes a seat on the Galactic Council, an in-game notification says that voice
+  channel is now open to you. It never moves you: join it from the Voice Chat menu.
+  These come from the sweep a day after the change (or at the next monthly sweep).
 - **Federation channels:** every federation with at least one claimed member empire
   gets a voice channel named after the federation. Claimed members and empires with
   association status can join it; the occupancy rule doesn't apply. The channel
@@ -83,13 +100,15 @@ Background: [FINDINGS.md](FINDINGS.md) (design) and [TESTING.md](TESTING.md) (in
 - Admins (Manage Server, or a role listed in `admin_role_ids`): `/proxychat status`, `/proxychat assign` (for shared
   empires or corrections), `/proxychat unassign`, `/proxychat resync`, and
   `/proxychat cleanup` (on its own it lists exactly what it would delete; `confirm:True` does it). Cleanup deletes every empire, Galactic Community,
-  federation and call channel and clears all claims, but keeps the known empires and contacts.
-- Between sessions (admins; each previews first, `confirm:True` does it):
+  federation and call channel and clears all claims, but keeps the known empires and contacts.- Between sessions (admins; each previews first, `confirm:True` does it):
   - `/proxychat session end` removes the game's voice channels (each one now, or once
     it's empty) and ignores in-game requests until the game sends its next event.
     Claims are kept, so nobody has to `/claim` again; add `clear_claims:True` to clear
     them too. The commands channel stays. Restarting the bot replays the old
     `game.log`, which doesn't count as the game being played again.
+  - `/proxychat session start` starts the session again straight away (after
+    `session end`): every voice channel is remade from the claims, without waiting for
+    the game's next event.
   - `/proxychat claims clear` clears every claim in the current game. Embassy channels
     go once they're empty.
 - Empire, ruler and federation names are cleaned before they reach Discord: no

@@ -186,3 +186,96 @@ country_event = {
 }
 
 # ---- Voice Chat menu: proxychat.40 is in proxychat_menu_generated.txt ----
+
+# ---- Galactic Senate sessions ---------------------------------------------
+# A resolution went to the Senate floor, passed, failed or was vetoed
+# (on_resolution_*, This = a country). The Senate's state has settled a day later:
+# proxychat.53 then opens or closes the session (proxychat_session_check).
+country_event = {
+	id = proxychat.52
+	hide_window = yes
+	is_triggered_only = yes
+
+	immediate = {
+		country_event = { id = proxychat.53 days = 1 }
+	}
+}
+
+country_event = {
+	id = proxychat.53
+	hide_window = yes
+	is_triggered_only = yes
+
+	immediate = {
+		proxychat_session_check = yes
+	}
+}
+
+# The Senate is in session: asks each player in the Galactic Community whether to
+# join its Voice Channel, which is only open while the Senate votes. Closing the
+# window does nothing.
+# PROXYCHAT|GALCOM_JOIN|<game key>|<id>
+country_event = {
+	id = proxychat.51
+	title = proxychat.51.name
+	desc = proxychat.51.desc
+	is_triggered_only = yes
+
+	immediate = {
+		proxychat_ensure_id = yes
+	}
+
+	option = {
+		name = proxychat.51.join
+		hidden_effect = {
+			log = "PROXYCHAT|GALCOM_JOIN|[Root.proxychat_ka]-[Root.proxychat_kb]-[Root.proxychat_kc]|[Root.proxychat_id]"
+		}
+	}
+	option = {
+		name = proxychat.51.later
+		default_hide_option = yes
+	}
+}
+
+# ---- "Now available" notifications (from proxychat_notify_access and the sweep) ----
+# These only tell the player a Voice Channel has opened to them; nobody is moved.
+
+# The Galactic Community has formed: the quadrant Voice Channels are open
+country_event = {
+	id = proxychat.60
+	title = proxychat.60.name
+	desc = proxychat.60.desc
+	is_triggered_only = yes
+
+	option = { name = proxychat.ok }
+}
+
+# We joined (or formed) a federation: its Voice Channel is open to us
+country_event = {
+	id = proxychat.61
+	title = proxychat.61.name
+	desc = proxychat.61.desc
+	is_triggered_only = yes
+
+	option = { name = proxychat.ok }
+}
+
+# We gained association status with a federation (From = its leader)
+country_event = {
+	id = proxychat.62
+	title = proxychat.62.name
+	desc = proxychat.62.desc
+	is_triggered_only = yes
+
+	option = { name = proxychat.ok }
+}
+
+# We took a seat on the Galactic Council: the council's Voice Channel is open to us
+country_event = {
+	id = proxychat.63
+	title = proxychat.63.name
+	desc = proxychat.63.desc
+	is_triggered_only = yes
+
+	option = { name = proxychat.ok }
+}

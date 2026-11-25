@@ -30,3 +30,68 @@ on_leave_federation = {
 		proxychat.11
 	}
 }
+
+# Galactic Community and Council changes: sweep a day later (proxychat.11), so the
+# watcher hears about it, and players about newly opened Voice Channels, straight away.
+# This = country
+on_galactic_community_formed = {
+	events = {
+		proxychat.11
+	}
+}
+
+on_add_community_member = {
+	events = {
+		proxychat.11
+	}
+}
+
+on_remove_community_member = {
+	events = {
+		proxychat.11
+	}
+}
+
+on_galactic_council_established = {
+	events = {
+		proxychat.11
+	}
+}
+
+on_add_to_council = {
+	events = {
+		proxychat.11
+	}
+}
+
+on_remove_from_council = {
+	events = {
+		proxychat.11
+	}
+}
+
+# The Senate starts or stops voting (This = proposer, or the vetoer).
+# proxychat.52 checks a day later whether a session opened or closed.
+on_resolution_put_to_vote = {
+	events = {
+		proxychat.52
+	}
+}
+
+on_resolution_passed = {
+	events = {
+		proxychat.52
+	}
+}
+
+on_resolution_failed = {
+	events = {
+		proxychat.52
+	}
+}
+
+on_resolution_vetoed = {
+	events = {
+		proxychat.52
+	}
+}

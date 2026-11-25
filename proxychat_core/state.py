@@ -9,11 +9,16 @@ import os
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from .protocol import (Comms, CountryId, FederationAssociate, FederationJoin, FederationMember, GalcomJoin,
-                       GalcomMember, Hail, HailDeclined, Home, Join, Pair, SweepBegin, SweepEnd)
+from .protocol import (Comms, CouncilJoin, CouncilMember, CountryId, FederationAssociate, FederationJoin,
+                       FederationMember, GalcomJoin, GalcomMember, GalcomState, Hail, HailDeclined, Home, Join, Pair,
+                       QuadrantJoin, SessionBegin, SessionEnd, SweepBegin, SweepEnd)
 
-# Key in Game.channels for the Galactic Community channel (country ids start at 1)
+# Keys in Game.channels for the shared rooms (country ids start at 1, so these never clash)
 GALCOM_CHANNEL = 0
+COUNCIL_CHANNEL = -1
+# The four quadrants players pick with /claim, and their keys in Game.channels
+QUADRANTS = {"NE": "North East", "NW": "North West", "SE": "South East", "SW": "South West"}
+QUADRANT_CHANNELS = {q: -2 - i for i, q in enumerate(QUADRANTS)}
 
 
 @dataclass
@@ -51,6 +56,13 @@ class Game:
     galcom: set[int] = field(default_factory=set)              # player empires in the Galactic Community
     federations: dict[int, Federation] = field(default_factory=dict)   # federation id -> Federation
     fed_channels: dict[int, int] = field(default_factory=dict)        # federation id -> discord channel id
+    galcom_formed: bool = False        # the Galactic Community exists (quadrant channels open)
+    galcom_session: bool = False       # the Senate is voting (the Galactic Community channel is open)
+    council: set[int] = field(default_factory=set)                    # player empires on the Galactic Council
+    quadrants: dict[int, str] = field(default_factory=dict)           # country id -> "NE", "NW", "SE" or "SW"
+    # While the Senate is in session: discord user id -> the voice channel they were in before
+    # joining the Galactic Community channel, where they go back to when the session ends
+    galcom_return: dict[int, int] = field(default_factory=dict)
     last_date: str | None = None
     # Unix time the game last sent anything (set by the bot), for retention
     seen_at: float | None = None
@@ -71,6 +83,11 @@ class Game:
             "galcom": sorted(self.galcom),
             "federations": [f.to_json() for f in self.federations.values()],
             "fed_channels": {str(f): ch for f, ch in self.fed_channels.items()},
+            "galcom_formed": self.galcom_formed,
+            "galcom_session": self.galcom_session,
+            "council": sorted(self.council),
+            "quadrants": {str(c): q for c, q in self.quadrants.items()},
+            "galcom_return": {str(u): ch for u, ch in self.galcom_return.items()},
             "last_date": self.last_date,
             "seen_at": self.seen_at,
         }
@@ -86,6 +103,11 @@ class Game:
             galcom=set(d.get("galcom", [])),
             federations={f["id"]: Federation.from_json(f) for f in d.get("federations", [])},
             fed_channels={int(f): ch for f, ch in d.get("fed_channels", {}).items()},
+            galcom_formed=bool(d.get("galcom_formed", False)),
+            galcom_session=bool(d.get("galcom_session", False)),
+            council=set(d.get("council", [])),
+            quadrants={int(c): q for c, q in d.get("quadrants", {}).items() if q in QUADRANTS},
+            galcom_return={int(u): ch for u, ch in d.get("galcom_return", {}).items()},
             last_date=d.get("last_date"),
             seen_at=d.get("seen_at"),
         )
@@ -213,9 +235,21 @@ class FederationsChanged:
 
 
 @dataclass(frozen=True)
+class CouncilChanged:
+    key: str
+
+
+@dataclass(frozen=True)
+class SessionChanged:
+    """The Galactic Senate went into session (open) or out of it."""
+    key: str
+    open: bool
+
+
+@dataclass(frozen=True)
 class Requested:
     """A one-off player request from an in-game menu."""
-    record: Join | HailDeclined | Home | GalcomJoin | FederationJoin
+    record: Join | HailDeclined | Home | GalcomJoin | FederationJoin | CouncilJoin | QuadrantJoin
 
 
 class Processor:
@@ -227,6 +261,13 @@ class Processor:
         self._sweep_pairs = None
         self._sweep_galcom = None
         self._sweep_feds = None
+        self._sweep_council = None
+        self._sweep_galstate = None
+
+    def _set_session(self, game, open_, changes):
+        if game.galcom_session != open_:
+            game.galcom_session = open_
+            changes.append(SessionChanged(game.key, open_))
 
     def _switch(self, key, changes):
         if self.store.current_key != key:
@@ -241,6 +282,15 @@ class Processor:
             self._switch(record.key, changes)
             self._sweep_key, self._sweep_pairs, self._sweep_galcom = record.key, set(), set()
             self._sweep_feds = {}
+            self._sweep_council, self._sweep_galstate = set(), None
+
+        elif isinstance(record, GalcomState):
+            if self._sweep_key is not None:
+                self._sweep_galstate = record
+
+        elif isinstance(record, CouncilMember):
+            if self._sweep_council is not None:
+                self._sweep_council.add(record.country)
 
         elif isinstance(record, CountryId):
             self._switch(record.key, changes)
@@ -282,8 +332,26 @@ class Processor:
                 if game.federations != self._sweep_feds:
                     game.federations = self._sweep_feds
                     changes.append(FederationsChanged(record.key))
+                if game.council != self._sweep_council:
+                    game.council = set(self._sweep_council)
+                    changes.append(CouncilChanged(record.key))
+                state = self._sweep_galstate
+                if state is not None:   # older mod versions don't log it
+                    if game.galcom_formed != state.formed:
+                        game.galcom_formed = state.formed
+                        changes.append(GalcomChanged(record.key))
+                    self._set_session(game, state.session, changes)
             self._sweep_key, self._sweep_pairs, self._sweep_galcom = None, None, None
             self._sweep_feds = None
+            self._sweep_council, self._sweep_galstate = None, None
+
+        elif isinstance(record, (SessionBegin, SessionEnd)):
+            self._switch(record.key, changes)
+            game = self.store.game(record.key)
+            if isinstance(record, SessionBegin) and not game.galcom_formed:
+                game.galcom_formed = True
+                changes.append(GalcomChanged(record.key))
+            self._set_session(game, isinstance(record, SessionBegin), changes)
 
         elif isinstance(record, Comms):
             self._switch(record.key, changes)
@@ -313,9 +381,30 @@ class Processor:
         elif isinstance(record, GalcomJoin):
             self._switch(record.key, changes)
             game = self.store.game(record.key)
-            # The menu only offers this to members, so it's fresher than the last sweep
-            if record.country not in game.galcom:
+            # The menu only offers this to members while the Senate is in session,
+            # so it's fresher than the last sweep
+            if record.country not in game.galcom or not game.galcom_formed:
                 game.galcom.add(record.country)
+                game.galcom_formed = True
+                changes.append(GalcomChanged(record.key))
+            self._set_session(game, True, changes)
+            changes.append(Requested(record))
+
+        elif isinstance(record, CouncilJoin):
+            self._switch(record.key, changes)
+            game = self.store.game(record.key)
+            # The menu only offers this to council members
+            if record.country not in game.council:
+                game.council.add(record.country)
+                changes.append(CouncilChanged(record.key))
+            changes.append(Requested(record))
+
+        elif isinstance(record, QuadrantJoin):
+            self._switch(record.key, changes)
+            game = self.store.game(record.key)
+            # The menu only offers this once the Galactic Community has formed
+            if not game.galcom_formed:
+                game.galcom_formed = True
                 changes.append(GalcomChanged(record.key))
             changes.append(Requested(record))
 
