@@ -3,5 +3,8 @@ tags={
 	"Utilities"
 }
 name="Proxy Chat (PoC)"
-supported_version="v4.5.*"
+dependencies={
+	"Vanilla MP Balance"
+}
+supported_version="v4.6.*"
 remote_file_id="3828483459"

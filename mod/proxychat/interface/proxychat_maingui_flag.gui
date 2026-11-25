@@ -7,6 +7,11 @@
 # Ultimate Automation uses, so the two mods conflict: whichever loads last keeps
 # its buttons.
 #
+# Also holds Vanilla MP Balance's "Host Menu" button (its effect, dm_host_menu_button_effect,
+# lives in Vanilla MP Balance). Proxy Chat depends on Vanilla MP Balance, so it loads after it
+# and this version wins. Keep the Host Menu button in step with
+# vanilla_mp_balance/interface/dm_host_menu_maingui_flag.gui.
+#
 # Keep topbar_shield_decoration and button_topbar_government as they are: the game
 # binds the flag button by name.
 guiTypes = {
@@ -33,6 +38,24 @@ guiTypes = {
 			clicksound = interface
 			oversound = no_sound
 			#shortcut = "F1"
+		}
+
+		# Host Menu (Vanilla MP Balance): opens dm_menu.1. Only shown to the host
+		# (dm_host_menu_button_effect checks dm_secret_flag). Sits just above Voice Chat.
+		effectbuttonType = {
+			name = "dm_host_menu_button"
+			position = { x = 10 y = -90 }
+			Orientation = "LOWER_LEFT"
+			size = { x = 110 y = 24 }
+			quadTextureSprite = GFX_tiling_button_standard
+
+			font = "cg_16b"
+			buttonText = "DM_HOST_MENU_BUTTON"
+
+			tooltipText = "DM_HOST_MENU_BUTTON_DESC"
+
+			effect = dm_host_menu_button_effect
+			clicksound = interface
 		}
 
 		# Proxy Chat. Adjust position to move it: it's measured from the
