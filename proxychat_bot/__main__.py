@@ -2,6 +2,7 @@
 
   python -m proxychat_bot                 run the Discord bot (reads config.toml)
   python -m proxychat_bot --dry-run       just watch game.log and print what the bot would see
+  python -m proxychat_bot --gui           open the host's window (start_bot_gui.bat)
 """
 
 import argparse
@@ -13,7 +14,7 @@ from pathlib import Path
 from proxychat_core.source import LocalLogSource
 from proxychat_core.state import Processor, Store
 
-from .config import TOKEN_ENV, find_config, load_config
+from .config import find_config, load_config, startup_problems
 
 
 def dry_run(cfg):
@@ -39,8 +40,13 @@ def main():
     parser = argparse.ArgumentParser(prog="proxychat_bot")
     parser.add_argument("--config", default="config.toml")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--gui", action="store_true", help="open the host's window")
     parser.add_argument("--log", help="override game.log path")
     args = parser.parse_args()
+
+    if args.gui:
+        from .gui import main as gui_main
+        return gui_main()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     sys.stdout.reconfigure(line_buffering=True)
@@ -56,13 +62,7 @@ def main():
             pass
         return
 
-    problems = []
-    if not config_path.exists():
-        problems.append(f"config file not found: {config_path}")
-    if not cfg.token:
-        problems.append(f"no token: set {TOKEN_ENV} or discord.token")
-    if not cfg.guild_id:
-        problems.append(f"discord.guild_id is not set in {config_path}")
+    problems = startup_problems(cfg, config_path)
     if problems:
         sys.exit("Can't start:\n  " + "\n  ".join(problems))
 

@@ -54,7 +54,8 @@ class Relay:
         self.backoff = 1.0
         self.last_contact = -HEARTBEAT_SECONDS
         self.dropped = 0
-        self._last_problem = None
+        self.sent = 0                # records the server has taken
+        self.problem = None          # why the server can't be reached right now, if it can't
 
     # ---- reading ----------------------------------------------------------
 
@@ -118,6 +119,7 @@ class Relay:
                     while self.pending and self.pending[0][0] == launch and isinstance(acked, int) \
                             and self.pending[0][1] <= acked:
                         self.pending.popleft()
+                        self.sent += 1
             elif now - self.last_contact >= HEARTBEAT_SECONDS:
                 reply = self.client.heartbeat()
             else:
@@ -144,12 +146,12 @@ class Relay:
         self.next_try = self.clock() + delay
 
     def _problem(self, text):
-        if text != self._last_problem:
+        if text != self.problem:
             if text:
                 self.say(f"{text} Retrying...")
-            elif self._last_problem:
+            elif self.problem:
                 self.say("Connected to the server again.")
-            self._last_problem = text
+            self.problem = text
 
     def _check_version(self, minimum):
         if minimum and version_tuple(__version__) < version_tuple(minimum):

@@ -27,14 +27,14 @@ import discord
 from discord import app_commands
 
 from proxychat_core.names import clean_name
-from proxychat_core.protocol import CouncilJoin, FederationJoin, GalcomJoin, Home, Join, QuadrantJoin
+from proxychat_core.protocol import CouncilJoin, FederationJoin, GalcomJoin, Home, Join, QuadrantJoin, SweepEnd
 from proxychat_core.source import LocalLogSource
 from proxychat_core.state import (COUNCIL_CHANNEL, GALCOM_CHANNEL, QUADRANT_CHANNELS, QUADRANTS, CouncilChanged,
                                   CountriesChanged, FederationsChanged, GalcomChanged, GameSwitched, Hailed,
                                   PairsChanged, Requested, SessionChanged)
 
-from .embassy import (COUNCIL_NAME, GALCOM_NAME, desired_embassies, desired_federations, desired_rooms, quadrant_name,
-                      resolve_occupancy)
+from .embassy import (COUNCIL_NAME, GALCOM_NAME, desired_embassies, desired_federations, desired_rooms, galcom_users,
+                      quadrant_name, resolve_occupancy)
 from .slots import GuildSettings, Slot, check_distinct, local_slot_settings
 
 log = logging.getLogger("proxychat")
@@ -92,6 +92,8 @@ class ProxyChatBot(discord.Client):
         self._members = {}      # (guild id, user id) -> member or None
         self._joined = {}       # user id -> when they joined their current channel
         self._refused = {}      # (channel id, action) -> when Discord's refusal was last reported
+        self.connected = False  # logged in and the gateway is up (for the GUI)
+        self.ever_connected = False
         register_commands(self)
 
     # ---- slots ----------------------------------------------------------
@@ -150,10 +152,21 @@ class ProxyChatBot(discord.Client):
         asyncio.create_task(self.reconcile_loop())
 
     async def on_ready(self):
+        self.connected = self.ever_connected = True
         log.info("Logged in as %s, watching %s", self.user, self.source.describe())
         for slot in self.slots.values():
             slot.dirty = True
         self.dirty.set()
+
+    async def on_disconnect(self):
+        if self.connected:
+            log.warning("Lost connection to Discord. Reconnecting...")
+        self.connected = False
+
+    async def on_resumed(self):
+        if not self.connected:
+            log.info("Connected to Discord again")
+        self.connected = True
 
     # ---- game events ----------------------------------------------------
 
@@ -176,6 +189,10 @@ class ProxyChatBot(discord.Client):
             changes = []
             for event in events:
                 changes += slot.processor.feed(event.date, event.record)
+                if isinstance(event.record, SweepEnd):
+                    slot.last_sweep_date = event.date
+            if not batch.replay:
+                slot.last_event_at = time.time()
             if slot.store.current is not None and not batch.replay:
                 slot.store.current.seen_at = time.time()
             resumed = False
@@ -325,6 +342,7 @@ class ProxyChatBot(discord.Client):
         if settings.category_id:
             cat = guild.get_channel(settings.category_id)
             if getattr(cat, "type", None) != discord.ChannelType.category:
+                slot.category_missing = True
                 log.error("Category %s not found, or the bot can't see it. Check category_id and "
                           "that the bot's role has View Channels on it.", settings.category_id)
                 return None
@@ -335,15 +353,20 @@ class ProxyChatBot(discord.Client):
                 cat = await guild.create_category(
                     settings.category, overwrites={guild.default_role: EVERYONE, guild.me: SELF}
                 )
+        slot.category_missing = False
         if cat.id != slot.category_id:
             log.info("Slot %s: using category %r (%s)", slot.id, cat.name, cat.id)
             slot.category_id = cat.id
             slot.arranged = None
-            self.check_permissions(guild, cat)
+            slot.permission_notes = self.check_permissions(guild, cat)
         return cat
 
     def check_permissions(self, guild, category):
-        """Log what the bot can do outside its category, and what it's missing inside it."""
+        """Log what the bot can do outside its category, and what it's missing inside it.
+
+        Returns (risky server-wide permissions, permissions missing on the category).
+        """
+        risky, missing = [], []
         me = getattr(guild.me, "guild_permissions", None)
         if me is not None:
             risky = [p for p in RISKY_SERVER_PERMS if getattr(me, p)]
@@ -358,6 +381,7 @@ class ProxyChatBot(discord.Client):
             if missing:
                 log.error("Missing on category %r: %s. Add them for the bot's role in the category's "
                           "permissions.", category.name, ", ".join(missing))
+        return risky, missing
 
     def refused_permissions(self, guild):
         """Server-wide permissions the bot has that strict mode refuses ([] when fine or not strict)."""
@@ -479,6 +503,22 @@ class ProxyChatBot(discord.Client):
                   "A channel created before the permission fix may need deleting by hand, or "
                   "Edit Channel > Permissions > Sync with category.", action, getattr(channel, "name", "?"), error)
 
+    def failed(self, channel, action, error):
+        """Log a failure on one channel, then carry on with the others. Repeats show every 10 minutes.
+
+        One bad channel must not stop the whole pass: everything after it (other
+        embassies, shared rooms, deletions, ordering) would never be updated.
+        """
+        key = (getattr(channel, "id", None), action, "failed")
+        now = time.monotonic()
+        last = self._refused.get(key)
+        if last is not None and now - last < REFUSAL_REPEAT_SECONDS:
+            log.debug("Still failing: %s %r: %s", action, getattr(channel, "name", "?"), error)
+            return
+        self._refused[key] = now
+        log.error("Couldn't %s %r, skipping it this time", action, getattr(channel, "name", "?"),
+                  exc_info=error)
+
     async def ensure_commands_channel(self, guild, category, slot=None):
         """The bot's text channel for commands, created on first start and kept through clean-ups.
 
@@ -564,6 +604,7 @@ class ProxyChatBot(discord.Client):
                 game.channels.clear()
                 game.fed_channels.clear()
                 game.galcom_return.clear()
+                game.announcement = False
             slot.calls.clear()
             deleted = 0
             for channel_id in sorted(store.owned):
@@ -611,12 +652,20 @@ class ProxyChatBot(discord.Client):
                 cleared = len(store.current.claims)
                 store.current.claims.clear()
             store.paused = True
+            if store.current is not None:
+                store.current.announcement = False
             slot.calls.clear()
             to_remove = len([c for c in store.owned if c != store.commands_channel])
             store.save()
             log.info("Slot %s: session ended (%d claim(s) cleared)", slot.id, cleared)
         self.mark_dirty(slot)
         return to_remove, cleared
+
+    def resync(self, slot=None):
+        """Fresh member lookups and a full reconcile soon (/proxychat resync, the GUI's Resync)."""
+        slot = self._slot(slot)
+        self._members = {k: v for k, v in self._members.items() if k[0] != slot.guild_id}
+        self.wake(slot)
 
     async def start_session(self, slot=None):
         """Start a session by hand: unpause and remake every channel now, from the claims.
@@ -720,10 +769,13 @@ class ProxyChatBot(discord.Client):
                         await m.move_to(None)
             except discord.Forbidden as e:
                 self.refused(channel, "update", e)
+            except (discord.HTTPException, ValueError, TypeError) as e:
+                self.failed(channel, "update", e)
 
+        returned = set()
         if game is not None:
-            await self.return_from_galcom(guild, game, slot)
-        rooms = await self.reconcile_rooms(guild, category, game, slot)
+            returned = await self.return_from_galcom(guild, game, slot)
+        rooms = await self.reconcile_rooms(guild, category, game, slot, skip=returned)
         keep.update(c.id for _, c in rooms)
         federations = await self.reconcile_federations(guild, category, game, slot)
         keep.update(c.id for _, c in federations)
@@ -795,27 +847,35 @@ class ProxyChatBot(discord.Client):
         channel = guild.get_channel(channel_id)
         return channel is not None and self.ours(channel, slot) and bool(self.occupants(guild, channel))
 
-    async def reconcile_rooms(self, guild, category, game, slot=None):
+    async def reconcile_rooms(self, guild, category, game, slot=None, skip=frozenset()):
         """The shared rooms, in channel order: the Galactic Community (while the Senate is in
         session), the Galactic Council, then the quadrants. Each exists while someone may join it.
+
+        skip: users just moved out (the voice cache may not show it yet), not to disconnect.
 
         Returns [(key in Game.channels, channel)].
         """
         rooms = []
         for key, room in desired_rooms(game).items():
             channel = await self.reconcile_room(guild, category, game.channels, key, room.name,
-                                                room.allowed_users, slot)
+                                                room.allowed_users, slot, skip=skip)
             rooms.append((key, channel))
         return rooms
 
     async def return_from_galcom(self, guild, game, slot):
-        """Out of session: everyone still in the Galactic Community channel goes back to the
-        voice channel they were in before, else to their own embassy, else is disconnected."""
-        if game.galcom_session:
-            return
+        """Everyone in the Galactic Community channel who may not be there any more (the
+        Senate session or an announcement is over) goes back to the voice channel they were
+        in before, else to their own embassy, else is disconnected.
+
+        Returns the ids of the users moved out.
+        """
+        allowed = galcom_users(game)
+        moved = set()
         channel = guild.get_channel(game.channels.get(GALCOM_CHANNEL, 0))
         if channel is not None and self.ours(channel, slot):
             for m in self.occupants(guild, channel):
+                if m.id in allowed:
+                    continue
                 dest = guild.get_channel(game.galcom_return.get(m.id, 0))
                 if getattr(dest, "type", None) not in VOICE_TYPES or dest.id == channel.id:
                     country = game.claims.get(m.id)
@@ -823,7 +883,7 @@ class ProxyChatBot(discord.Client):
                     if not self.ours(dest, slot):
                         dest = None
                 where = f"{dest.name!r}" if dest is not None else "nowhere (disconnected)"
-                log.info("Senate session over: moving %s back to %s", m, where)
+                log.info("Galactic Community closed to %s: moving them back to %s", m, where)
                 try:
                     await m.move_to(dest)
                 except discord.HTTPException:
@@ -831,11 +891,75 @@ class ProxyChatBot(discord.Client):
                         await m.move_to(None)   # can't go back there: out of the closing channel at least
                     except discord.HTTPException as e:
                         self.refused(channel, "move members out of", e)
+                moved.add(m.id)
                 if dest is not None:
                     self._joined[m.id] = time.monotonic()
-        if game.galcom_return:
-            game.galcom_return.clear()
+        stale = list(game.galcom_return) if not allowed else [u for u in game.galcom_return if u in moved]
+        if stale:
+            for u in stale:
+                del game.galcom_return[u]
             slot.store.save()
+        return moved
+
+    async def start_announcement(self, slot=None):
+        """/proxychat announcement start (and the GUI's Announcement): open the Galactic
+        Community channel to every claimed player, whatever their comms or membership, and
+        pull everyone in voice into it. Players not in voice get a DM with a link.
+
+        Returns (moved, invited), or None when there's no live game to announce to.
+        """
+        slot = self._slot(slot)
+        store = slot.store
+        async with slot.lock:
+            game = store.current
+            guild = self.get_guild(slot.guild_id)
+            if game is None or store.paused or guild is None or self.refused_permissions(guild):
+                return None
+            if not game.claims:
+                return 0, 0
+            if not game.announcement:
+                log.info("Slot %s: announcement started", slot.id)
+            game.announcement = True
+            store.save()
+            await self.reconcile(slot)
+            channel = guild.get_channel(game.channels.get(GALCOM_CHANNEL, 0))
+            if not self.ours(channel, slot):
+                return None
+            moved = invited = 0
+            for u in sorted(game.claims):
+                m = guild.get_member(u)
+                here = m.voice.channel if m is not None and m.voice is not None else None
+                if here is not None and here.id != channel.id:
+                    game.galcom_return[u] = here.id
+                if await self.bring(guild, u, channel, "\N{PUBLIC ADDRESS LOUDSPEAKER} Everyone is being called "
+                                                       "to the **Galactic Community** voice channel for an announcement."):
+                    moved += 1
+                else:
+                    invited += 1
+            store.save()
+            self.wake(slot)
+            return moved, invited
+
+    async def end_announcement(self, slot=None):
+        """End an announcement: everyone who isn't in the Senate goes back where they were.
+
+        Returns how many were sent back, or None if no announcement was running.
+        """
+        slot = self._slot(slot)
+        store = slot.store
+        async with slot.lock:
+            game = store.current
+            if game is None or not game.announcement:
+                return None
+            game.announcement = False
+            store.save()
+            log.info("Slot %s: announcement ended", slot.id)
+            guild = self.get_guild(slot.guild_id)
+            if guild is None or store.paused:
+                return 0
+            moved = await self.return_from_galcom(guild, game, slot)
+            await self.reconcile(slot)
+            return len(moved)
 
     async def reconcile_federations(self, guild, category, game, slot=None):
         """One channel per federation with a claimed member, for its members and associates.
@@ -849,7 +973,7 @@ class ProxyChatBot(discord.Client):
             rooms.append((room.name, channel))   # room.name: the cache may lag a rename
         return rooms
 
-    async def reconcile_room(self, guild, category, channels, key, name, users, slot=None):
+    async def reconcile_room(self, guild, category, channels, key, name, users, slot=None, skip=frozenset()):
         """A channel everyone in users may join, with no occupancy rule (Galactic Community, federations).
 
         channels[key] holds its id. Creates or renames it, and disconnects anyone in it
@@ -873,11 +997,13 @@ class ProxyChatBot(discord.Client):
                 await channel.edit(name=name)
             await self.apply_overwrites(channel, overwrites)
             for m in self.occupants(guild, channel):
-                if m.id not in users:
+                if m.id not in users and m.id not in skip:
                     log.info("Disconnecting %s from %r (not a member any more)", m, name)
                     await m.move_to(None)
         except discord.Forbidden as e:
             self.refused(channel, "update", e)
+        except (discord.HTTPException, ValueError, TypeError) as e:
+            self.failed(channel, "update", e)
         return channel
 
     async def apply_overwrites(self, channel, desired):
@@ -898,7 +1024,16 @@ class ProxyChatBot(discord.Client):
                 await channel.set_permissions(target, overwrite=ow)
         for tid, (target, _) in current.items():
             if tid not in wanted:
-                await channel.set_permissions(target, overwrite=None)
+                if isinstance(target, discord.Object):
+                    # Someone Discord can't find in the server any more (they left, or were
+                    # kicked): set_permissions only takes a Member or Role, so remove the
+                    # entry by its id
+                    log.info("Removing %r's permission entry for user %s, who has left the server",
+                             channel.name, tid)
+                    await channel.guild._state.http.delete_channel_permissions(
+                        channel.id, tid, reason="Proxy Chat: user left the server")
+                else:
+                    await channel.set_permissions(target, overwrite=None)
 
     def mark_dirty(self, slot=None):
         """Save the slot's state and have it reconciled soon."""
@@ -1176,6 +1311,44 @@ def _country_choice(game, country_id):
     return label[:100]
 
 
+MESSAGE_LIMIT = 2000
+
+
+def _split_long_line(line, limit):
+    """Pieces of one line, each at most limit long, broken after ", " where possible."""
+    pieces = []
+    while len(line) > limit:
+        cut = line.rfind(", ", 0, limit - 1)
+        cut = cut + 2 if cut > 0 else limit
+        pieces.append(line[:cut].rstrip())
+        line = line[cut:]
+    pieces.append(line)
+    return pieces
+
+
+def chunk_lines(lines, limit=MESSAGE_LIMIT):
+    """Join lines into as few messages as fit Discord's limit, never splitting a line unless it alone is too long."""
+    chunks, current = [], ""
+    for line in lines:
+        for piece in _split_long_line(line, limit):
+            if current and len(current) + 1 + len(piece) > limit:
+                chunks.append(current)
+                current = piece
+            else:
+                current = f"{current}\n{piece}" if current else piece
+    if current or not chunks:
+        chunks.append(current)
+    return chunks
+
+
+async def send_lines(interaction, lines, **kwargs):
+    """Reply with lines, over as many messages as Discord's length limit needs."""
+    first, *rest = chunk_lines(lines)
+    await interaction.response.send_message(first, **kwargs)
+    for chunk in rest:
+        await interaction.followup.send(chunk, **kwargs)
+
+
 def is_admin(settings, user):
     """Manage Server, or one of the guild's admin roles."""
     perms = getattr(user, "guild_permissions", None)
@@ -1223,6 +1396,44 @@ def cleanup_preview(category, channels, claims, limit=1900):
 def name_of(channel):
     icon = "#" if channel.type == discord.ChannelType.text else "🔊"
     return f"{icon} {channel.name}"
+
+
+def session_end_preview(game_key, clear_claims=False):
+    """What /proxychat session end (and the GUI's End session) will do, before it's confirmed."""
+    kept = "cleared" if clear_claims else "kept, so nobody needs to `/claim` again"
+    return (f"Ending the session for game `{game_key or '-'}` removes its voice channels (each "
+            f"one now, or once it's empty) until the game is played again. Claims are {kept}. "
+            "The commands channel stays.")
+
+
+def session_end_result(to_remove, cleared, clear_claims=False):
+    extra = f" Cleared {cleared} claim(s)." if clear_claims else " Claims are kept."
+    return (f"Session ended: {to_remove} channel(s) will be removed.{extra} They come back when the game "
+            "sends its next event.")
+
+
+def session_start_result(count, game):
+    return f"Session started: {count} voice channel(s) ready for {len(game.claims)} claim(s)."
+
+
+def announcement_start_result(result):
+    """What /proxychat announcement start (and the GUI's Announcement) reports."""
+    if result is None:
+        return ("No announcement: there's no live game session (start one first), or the bot can't act in "
+                "this server right now.")
+    moved, invited = result
+    if not moved and not invited:
+        return "No announcement: nobody has claimed an empire yet."
+    text = f"Announcement started: moved {moved} player(s) into the Galactic Community voice channel."
+    if invited:
+        text += f" {invited} not in voice were sent a link."
+    return text + " End it with `/proxychat announcement end` to send everyone back."
+
+
+def announcement_end_result(sent_back):
+    if sent_back is None:
+        return "No announcement is running."
+    return f"Announcement ended: {sent_back} player(s) sent back to where they were."
 
 
 NO_SLOT = ("Run this in a channel inside a Proxy Chat category, so the bot knows which game you mean.")
@@ -1299,9 +1510,7 @@ def register_commands(bot):
             users = ", ".join(f"<@{u}>" for u in sorted(game.claimers(cid))) or "unclaimed"
             lines.append(f"`{cid:>2}` **{_country_choice(game, cid)}**: {users}")
         lines.append("Claim yours with `/claim` (pick from the list, or type the id or exact name).")
-        await interaction.response.send_message(
-            "\n".join(lines)[:2000], ephemeral=True, allowed_mentions=discord.AllowedMentions.none()
-        )
+        await send_lines(interaction, lines, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
     @tree.command(name="claim", description="Link yourself to your empire in the current Stellaris game")
     @app_commands.describe(empire="Your empire",
@@ -1391,6 +1600,9 @@ def register_commands(bot):
             where = QUADRANTS.get(game.quadrants.get(cid), "no quadrant")
             council = ", on the Galactic Council" if cid in game.council else ""
             lines.append(f"**{_country_choice(game, cid)}**: {users} ({where}{council}), comms with {contacts_}")
+        if game.announcement:
+            lines.append("📢 **Announcement running**: every player is called into the Galactic Community "
+                         "channel (`/proxychat announcement end` to stop)")
         if game.galcom_formed:
             lines.append("Galactic Community: " + ("**Senate in session**" if game.galcom_session
                                                    else "Senate not in session"))
@@ -1399,9 +1611,7 @@ def register_commands(bot):
             assoc = ", ".join(bot.country_label(game, c) for c in sorted(fed.associates))
             fname = clean_name(fed.name, f"Federation {fed.id}")
             lines.append(f"Federation **{fname}**: {members}" + (f"; associates {assoc}" if assoc else ""))
-        await interaction.response.send_message(
-            "\n".join(lines)[:2000], ephemeral=True, allowed_mentions=discord.AllowedMentions.none()
-        )
+        await send_lines(interaction, lines, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
     @admin.command(name="assign", description="Link a user to an empire (also allows shared empires)")
     @app_commands.autocomplete(empire=empire_autocomplete)
@@ -1469,8 +1679,7 @@ def register_commands(bot):
         slot = bot.slot_for(interaction)
         if slot is None:
             return await no_slot(interaction)
-        bot._members = {k: v for k, v in bot._members.items() if k[0] != slot.guild_id}
-        bot.wake(slot)
+        bot.resync(slot)
         await interaction.response.send_message("Resync queued.", ephemeral=True)
 
     # ---- between sessions: work while nobody is hosting -----------------
@@ -1503,20 +1712,13 @@ def register_commands(bot):
         slot = bot.slot_for(interaction)
         if slot is None:
             return await no_slot(interaction)
-        game = slot.store.current
         if not confirm:
-            kept = "cleared" if clear_claims else "kept, so nobody needs to `/claim` again"
             return await interaction.response.send_message(
-                f"Ending the session for game `{game.key if game else '-'}` removes its voice channels (each "
-                f"one now, or once it's empty) until the game is played again. Claims are {kept}. "
-                "The commands channel stays. Run `/proxychat session end confirm:True` to go ahead.",
-                ephemeral=True)
+                session_end_preview(slot.store.current.key if slot.store.current else None, clear_claims)
+                + " Run `/proxychat session end confirm:True` to go ahead.", ephemeral=True)
         await interaction.response.defer(ephemeral=True, thinking=True)
         to_remove, cleared = await bot.end_session(clear_claims, slot)
-        extra = f" Cleared {cleared} claim(s)." if clear_claims else " Claims are kept."
-        await interaction.followup.send(
-            f"Session ended: {to_remove} channel(s) will be removed.{extra} They come back when the game "
-            "sends its next event.", ephemeral=True)
+        await interaction.followup.send(session_end_result(to_remove, cleared, clear_claims), ephemeral=True)
 
     @session.command(name="start", description="Start the session: remake every voice channel now, from the claims")
     async def session_start(interaction: discord.Interaction):
@@ -1533,11 +1735,31 @@ def register_commands(bot):
             return await interaction.followup.send(
                 "The session couldn't start: the bot can't act in this server right now. Check the bot's console "
                 "or `/proxychat status`.", ephemeral=True)
-        claims = len(slot.store.current.claims)
-        await interaction.followup.send(
-            f"Session started: {count} voice channel(s) ready for {claims} claim(s).", ephemeral=True)
+        await interaction.followup.send(session_start_result(count, slot.store.current), ephemeral=True)
+
+    announcement = AdminGroup(bot, name="announcement",
+                              description="Pull every player into the Galactic Community channel for an announcement")
+
+    @announcement.command(name="start", description="Move every claimed player into the Galactic Community voice channel")
+    async def announcement_start(interaction: discord.Interaction):
+        slot = bot.slot_for(interaction)
+        if slot is None:
+            return await no_slot(interaction)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        result = await bot.start_announcement(slot)
+        await interaction.followup.send(announcement_start_result(result), ephemeral=True)
+
+    @announcement.command(name="end", description="End the announcement: everyone goes back where they were")
+    async def announcement_end(interaction: discord.Interaction):
+        slot = bot.slot_for(interaction)
+        if slot is None:
+            return await no_slot(interaction)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        result = await bot.end_announcement(slot)
+        await interaction.followup.send(announcement_end_result(result), ephemeral=True)
 
     admin.add_command(claims)
     admin.add_command(session)
+    admin.add_command(announcement)
     bot.extra_admin_commands(admin)
     tree.add_command(admin)

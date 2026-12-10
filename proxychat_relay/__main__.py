@@ -2,6 +2,7 @@
 
   python -m proxychat_relay pair <server_url> <code> [--label NAME] [--log PATH]
   python -m proxychat_relay run
+  python -m proxychat_relay gui        (the client's window: start_client.bat)
   python -m proxychat_relay status
   python -m proxychat_relay forget
 
@@ -36,32 +37,41 @@ def _store(store):
     return KeyringStore()
 
 
+def pair(client, code, label, log_path, path, store):
+    """Pair this PC: save its key and config. Returns (config, whether an earlier pairing was replaced).
+
+    Raises RelayError if the server refuses.
+    """
+    previous = relay_config.load(path)
+    key = signing.new_private_key()
+    reply = client.pair(code, signing.public_bytes(key), label)
+    key_id = reply.get("key_id")
+    if not isinstance(key_id, str) or not key_id:
+        raise RelayError("the server sent something unexpected.")
+    store.put(key_id, key)
+    cfg = relay_config.RelayConfig(
+        server_url=client.base, key_id=key_id, label=label, slot=str(reply.get("slot", "")),
+        log_path=Path(log_path) if log_path else relay_config.DEFAULT_LOG,
+    )
+    relay_config.save(cfg, path)
+    replaced = previous is not None and previous.key_id != key_id
+    if replaced:
+        store.delete(previous.key_id)
+    return cfg, replaced
+
+
 def cmd_pair(args, store, out):
     label = clean_name(args.label, "", 32)
     if not label:
         out("Give the relay a name with --label (letters and numbers).")
         return 2
-    path = _paths(args)
-    previous = relay_config.load(path)
     try:
         client = Client(args.server_url, allow_insecure_local=args.insecure_local)
-        key = signing.new_private_key()
-        reply = client.pair(args.code, signing.public_bytes(key), label)
+        cfg, replaced = pair(client, args.code, label, args.log, _paths(args), store)
     except RelayError as e:
         out(f"Pairing failed: {e}")
         return 1
-    key_id = reply.get("key_id")
-    if not isinstance(key_id, str) or not key_id:
-        out("Pairing failed: the server sent something unexpected.")
-        return 1
-    store.put(key_id, key)
-    cfg = relay_config.RelayConfig(
-        server_url=client.base, key_id=key_id, label=label, slot=str(reply.get("slot", "")),
-        log_path=Path(args.log) if args.log else relay_config.DEFAULT_LOG,
-    )
-    relay_config.save(cfg, path)
-    if previous and previous.key_id != key_id:
-        store.delete(previous.key_id)
+    if replaced:
         out("Replaced this PC's earlier pairing. Ask an admin to revoke the old one with /proxychat relay revoke.")
     out(f"Paired as {label!r} for {cfg.slot or 'the slot'}. Start the relay whenever you host: "
         "python -m proxychat_relay run")
@@ -122,6 +132,11 @@ def cmd_forget(args, store, out):
     return 0
 
 
+def cmd_gui(args, store, out):
+    from .gui import main as gui_main
+    return gui_main(_paths(args), store)
+
+
 def build_parser():
     p = argparse.ArgumentParser(prog="proxychat_relay", description="Proxy Chat relay for game hosts")
     p.add_argument("--config-dir", help=argparse.SUPPRESS)
@@ -134,6 +149,7 @@ def build_parser():
     pair.add_argument("--log", help="game.log, if Stellaris logs somewhere unusual")
     pair.set_defaults(func=cmd_pair)
     sub.add_parser("run", help="Send game events while you host").set_defaults(func=cmd_run)
+    sub.add_parser("gui", help="Open the client's window").set_defaults(func=cmd_gui)
     sub.add_parser("status", help="Show this PC's pairing").set_defaults(func=cmd_status)
     sub.add_parser("forget", help="Remove this PC's pairing and key").set_defaults(func=cmd_forget)
     return p

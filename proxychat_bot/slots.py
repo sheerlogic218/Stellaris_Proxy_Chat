@@ -48,6 +48,11 @@ class Slot:
         self.arranged = None    # the channel order last applied, to skip the check when nothing changed
         self.dirty = False      # needs a reconcile
         self.refused = None     # why the slot is refused (dangerous permissions), else None
+        # For the GUI's status view (gui.py, status.py)
+        self.last_event_at = None       # wall-clock time of the last live (not replayed) game event
+        self.last_sweep_date = None     # game date of the last complete monthly sweep
+        self.category_missing = False   # category_id is set but the bot can't find it
+        self.permission_notes = None    # (risky server-wide perms, perms missing on the category)
         # Reconcile and the in-game requests both move people and edit channels
         self.lock = asyncio.Lock()
 

@@ -15,6 +15,7 @@ Differences from local mode:
 import asyncio
 import logging
 import time
+from urllib.parse import urlsplit
 
 import discord
 from discord import app_commands
@@ -48,6 +49,16 @@ def relay_pair_command(public_url, code):
     local = public_url.startswith(("http://127.0.0.1", "http://localhost"))
     flag = "--insecure-local " if local else ""   # trials on one PC only
     return f'python -m proxychat_relay {flag}pair {public_url} {code} --label "Your name"'
+
+
+def host_instructions(public_url, code):
+    """What the host does on their PC, for /proxychat host."""
+    parts = urlsplit(public_url)
+    if parts.scheme == "http" and parts.hostname not in ("127.0.0.1", "localhost"):
+        # A private-network trial (proxychat_server.gui): plain http, so only the client's window takes it
+        return (f"On the PC that hosts the game, open the Proxy Chat client, enter host `{parts.hostname}`, "
+                f"port `{parts.port}` and the code, then press Pair.\n")
+    return f"On the PC that hosts the game, run:\n```\n{relay_pair_command(public_url, code)}\n```"
 
 
 NO_SLOT_SERVER = ("Run this in a channel inside a Proxy Chat category, so the bot knows which game you mean. "
@@ -84,7 +95,7 @@ class ServerBot(ProxyChatBot):
             )
             slot = existing.get(row["slot_id"])
             if slot is None:
-                slot = Slot(settings, Store.from_backend(db.SqliteBackend(self.conn, row["slot_id"])))
+                slot = Slot(settings, Store.from_backend(self.slot_backend(row["slot_id"])))
             elif slot.settings != settings:
                 slot.settings = settings
                 slot.category_id = None
@@ -92,6 +103,10 @@ class ServerBot(ProxyChatBot):
             slots.append(slot)
         check_distinct(slots)
         return slots, guilds
+
+    def slot_backend(self, slot_id):
+        """Where a slot's state is kept."""
+        return db.SqliteBackend(self.conn, slot_id)
 
     def reload(self):
         """Pick up guild and slot changes made by the CLI or by commands."""
@@ -396,8 +411,7 @@ class ServerBot(ProxyChatBot):
             await interaction.response.send_message(
                 f"Pairing code for **{slot.settings.label}**: `{code}`\n"
                 f"It works once, for {db.PAIRING_SECONDS // 60} minutes. Only you can see this message.\n"
-                f"On the PC that hosts the game, run:\n"
-                f"```\n{relay_pair_command(bot.scfg.public_url, code)}\n```"
+                + host_instructions(bot.scfg.public_url, code) +
                 "Revoke a relay any time with `/proxychat relay revoke`.", ephemeral=True)
 
         relay_group = AdminGroup(bot, name="relay", description="The game hosts' relays")

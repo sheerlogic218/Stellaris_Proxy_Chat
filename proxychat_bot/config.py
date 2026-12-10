@@ -33,6 +33,34 @@ def _token_from_env():
         return None
 
 
+def startup_problems(cfg, config_path):
+    """Why the bot can't start with this config ([] when it can)."""
+    problems = []
+    if not Path(config_path).exists():
+        problems.append(f"config file not found: {config_path}")
+    if not cfg.token:
+        problems.append(f"no token: set {TOKEN_ENV} or discord.token")
+    if not cfg.guild_id:
+        problems.append(f"discord.guild_id is not set in {config_path}")
+    return problems
+
+
+def token_source(path):
+    """Where the token comes from, without reading it out: "environment variable", the
+    config file's name, or None when there's no token."""
+    if _token_from_env():
+        return "environment variable"
+    path = Path(path)
+    if path.exists() and tomllib.loads(path.read_text(encoding="utf-8")).get("discord", {}).get("token"):
+        return path.name
+    return None
+
+
+def config_files(folder=PROJECT_DIR):
+    """The config*.toml files in the project folder, except the example."""
+    return sorted(p for p in Path(folder).glob("config*.toml") if p.name != "config.example.toml")
+
+
 @dataclass
 class Config:
     token: str

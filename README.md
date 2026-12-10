@@ -38,6 +38,47 @@ Background: [FINDINGS.md](FINDINGS.md) (design) and [TESTING.md](TESTING.md) (in
    Start it before or after Stellaris, either works. It replays the current
    `game.log` on startup.
 
+   **Or use the window:** double-click `start_bot_gui.bat` (or run
+   `.venv\Scripts\python -m proxychat_bot --gui`), pick a config and press **Start bot**.
+   It shows:
+   - whether the bot is connected and reading the game
+   - every player empire, with who claimed it (by their name in the server) and who it has comms with
+   - every voice channel, with who's in it and who it's hidden from by the occupancy rule
+   - the bot's activity log
+
+   It also has **Resync now**, **End session...** and **Start session** buttons, which do the
+   same as the slash commands. The window never shows or changes the token. Set the token in
+   the config or the environment variable as above. The **Dry run** box watches `game.log`
+   without connecting to Discord.
+
+## Central server trial (two PCs over ZeroTier)
+
+One PC runs the bot as a server; the PC playing Stellaris only runs a small client, with no
+Discord token. Both PCs need to be on the same ZeroTier network.
+
+**Client PC** (plays Stellaris, with the mod in the playset):
+
+1. Install Python 3.11 or newer from python.org.
+2. Copy this folder there, or just the client: `python tools/make_client_zip.py` makes
+   `dist/ProxyChatClient.zip`.
+3. Run `start_client.bat`. The first run sets itself up, which takes a minute.
+
+**Server PC** (has the bot's config and token):
+
+1. Stop the local bot. The server uses the same Discord bot, so never run both at once.
+2. Run `start_server_gui.bat`, pick the config, and pick your ZeroTier address under **Listen on**.
+   The config needs a `category_id`.
+3. Press **Start server**. If Windows Firewall asks, allow Python on public networks: Windows
+   treats ZeroTier as one.
+4. Press **New pairing code...**, and enter what it shows in the client. Press **Pair**, then
+   **Start sending**. Pairing is only needed once.
+
+The server carries on the config's own campaign (its `state_path` file), so you can switch between
+it and the local bot at any time and keep claims. It copies that file to
+`state*.before-server-<date>.json` first. Don't expose its port to the internet: it uses plain
+HTTP and relies on ZeroTier for encryption. For an internet-facing server, see
+[deploy/DEPLOY.md](deploy/DEPLOY.md).
+
 ## Playing
 
 - Everyone enables **Proxy Chat** in their playset. The host runs the bot.
@@ -111,6 +152,11 @@ Background: [FINDINGS.md](FINDINGS.md) (design) and [TESTING.md](TESTING.md) (in
     the game's next event.
   - `/proxychat claims clear` clears every claim in the current game. Embassy channels
     go once they're empty.
+- Announcements (admins, or the GUI's **Announcement** button): `/proxychat announcement start`
+  opens the Galactic Community voice channel to every claimed player, regardless of comms or
+  Galactic Community membership, and moves everyone in voice into it (players not in voice get
+  a DM with a link). `/proxychat announcement end` (the GUI's **End announcement**) sends
+  everyone back to the channel they came from; during a Senate session, its members stay.
 - Empire, ruler and federation names are cleaned before they reach Discord: no
   `@`, `#`, `<`, `>`, markdown or invisible characters. The bot's messages never ping anyone.
 - The bot keeps a **#bot-commands** text channel in its category (name set by

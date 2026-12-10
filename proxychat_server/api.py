@@ -274,22 +274,37 @@ def health_app():
     return app
 
 
-async def serve(cfg):
+async def start(cfg):
+    """Start listening. Returns a coroutine function that stops it. OSError if it can't listen there."""
     conn = db.connect(cfg.db_path)
     api = Api(conn, cfg.min_relay_version)
     runners = []
-    for app, host, port in ((api.app(), cfg.listen_host, cfg.listen_port),
-                            (health_app(), "127.0.0.1", cfg.health_port)):
-        runner = web.AppRunner(app, access_log=None)
-        await runner.setup()
-        await web.TCPSite(runner, host, port).start()
-        runners.append(runner)
+
+    async def stop():
+        for runner in runners:
+            await runner.cleanup()
+        conn.close()
+
+    try:
+        for app, host, port in ((api.app(), cfg.listen_host, cfg.listen_port),
+                                (health_app(), "127.0.0.1", cfg.health_port)):
+            runner = web.AppRunner(app, access_log=None)
+            await runner.setup()
+            runners.append(runner)
+            await web.TCPSite(runner, host, port).start()
+    except BaseException:
+        await stop()
+        raise
     log.info("API listening on %s:%s (health on 127.0.0.1:%s)", cfg.listen_host, cfg.listen_port, cfg.health_port)
+    return stop
+
+
+async def serve(cfg):
+    stop = await start(cfg)
     try:
         await asyncio.Event().wait()
     finally:
-        for runner in runners:
-            await runner.cleanup()
+        await stop()
 
 
 def main():

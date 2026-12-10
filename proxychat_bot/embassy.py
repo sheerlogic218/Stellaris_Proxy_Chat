@@ -47,11 +47,16 @@ def quadrant_name(quadrant):
 
 def galcom_users(game):
     """Users who may join the Galactic Community channel: claimers of member empires,
-    and only while the Senate is in session (no session, no channel).
+    and only while the Senate is in session (no session, no channel). During an
+    announcement (/proxychat announcement) it's every claimed player instead.
 
     The occupancy rule doesn't apply there: it's where every member meets.
     """
-    if game is None or not game.galcom_session:
+    if game is None:
+        return frozenset()
+    if game.announcement:
+        return frozenset(game.claims)
+    if not game.galcom_session:
         return frozenset()
     return frozenset(u for u, c in game.claims.items() if c in game.galcom)
 

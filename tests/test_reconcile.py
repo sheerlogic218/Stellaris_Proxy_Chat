@@ -59,6 +59,9 @@ class FakeChannel:
         self.name = name
 
     async def set_permissions(self, target, overwrite=None):
+        if isinstance(target, discord.Object) and target.type is discord.User:
+            # Like discord.py: an entry for a user it can't find comes back as a bare Object
+            raise ValueError("target parameter must be either Member or Role")
         self.edits += 1
         self.overwrites = {t: ow for t, ow in self.overwrites.items() if t.id != target.id}
         if overwrite is not None:
@@ -87,6 +90,11 @@ class FakeHttp:
     def __init__(self, guild):
         self.guild = guild
         self.reorders = 0
+
+    async def delete_channel_permissions(self, channel_id, target, reason=None):
+        channel = self.guild.channels[channel_id]
+        channel.edits += 1
+        channel.overwrites = {t: ow for t, ow in channel.overwrites.items() if t.id != target}
 
     async def bulk_channel_update(self, guild_id, payload, reason=None):
         self.reorders += 1
@@ -218,9 +226,11 @@ def test_commands_registered(tmp_path):
     names = {c.name for c in bot.tree.get_commands()}
     assert names == {"claim", "quadrant", "unclaim", "empires", "proxychat"}
     admin = bot.tree.get_command("proxychat")
-    assert {c.name for c in admin.commands} == {"status", "assign", "unassign", "resync", "cleanup", "claims", "session"}
+    assert {c.name for c in admin.commands} == {"status", "assign", "unassign", "resync", "cleanup", "claims", "session",
+                                                  "announcement"}
     assert {c.name for c in admin.get_command("claims").commands} == {"clear"}
     assert {c.name for c in admin.get_command("session").commands} == {"end", "start"}
+    assert {c.name for c in admin.get_command("announcement").commands} == {"end", "start"}
 
 
 def abc_setup(tmp_path):
@@ -388,7 +398,7 @@ def test_galcom_channel_for_claimed_members_only(tmp_path):
     game.galcom = {3}
     game.galcom_session = True
     asyncio.run(bot.reconcile())
-    assert guild.members[101].voice_channel is None
+    assert guild.members[101].voice_channel is embassy(guild, "Rocks")   # sent home, not just dropped
     assert allowed(channel) == {999, 103}
     # No claimed members left: the channel goes
     game.galcom = set()
@@ -870,6 +880,36 @@ def test_refused_update_doesnt_stop_other_channels(tmp_path):
     assert allowed(voice_channels(guild)["Tzynn Empire"]) == {BOT_ROLE.id, 999, 102}
 
 
+def test_entry_for_a_user_who_left_the_server_is_removed(tmp_path):
+    guild, bot, game, cat = locked_server(tmp_path)
+    game.claims = {101: 1, 102: 2}
+    asyncio.run(bot.reconcile())
+    rocks = voice_channels(guild)["Rocks"]
+    # A player with access left the server: discord.py can't find them, so their entry is a bare Object
+    gone = discord.Object(777, type=discord.User)
+    rocks.overwrites[gone] = discord.PermissionOverwrite(view_channel=True, connect=True)
+    game.pairs = set()
+    asyncio.run(bot.reconcile())
+    assert 777 not in {t.id for t in rocks.overwrites}
+    assert allowed(voice_channels(guild)["Tzynn Empire"]) == {BOT_ROLE.id, 999, 102}
+
+
+def test_failing_update_doesnt_stop_other_channels(tmp_path, caplog):
+    guild, bot, game, cat = locked_server(tmp_path)
+    game.claims = {101: 1, 102: 2}
+    asyncio.run(bot.reconcile())
+    rocks = voice_channels(guild)["Rocks"]
+
+    async def broken(target, overwrite=None):
+        raise ValueError("something unexpected")
+    rocks.set_permissions = broken
+    game.pairs = set()
+    asyncio.run(bot.reconcile())
+    asyncio.run(bot.reconcile())
+    assert allowed(voice_channels(guild)["Tzynn Empire"]) == {BOT_ROLE.id, 999, 102}
+    assert caplog.text.count("Couldn't update 'Rocks'") == 1   # reported once, not every pass
+
+
 def test_occupied_forgotten_channel_waits_until_empty(tmp_path):
     guild, bot, game, cat = locked_server(tmp_path)
     game.claims = {101: 1, 102: 2}
@@ -1126,3 +1166,51 @@ def test_session_start_without_a_game(tmp_path):
     bot, game = make_bot(guild, tmp_path)
     bot.store.current_key = None
     assert asyncio.run(bot.start_session()) is None
+
+
+# ---- announcements: everyone into the Galactic Community channel ----------------
+
+def test_announcement_pulls_everyone_in_and_sends_them_back(tmp_path):
+    from proxychat_bot.bot import announcement_end_result, announcement_start_result
+    guild, bot, game, tzynn = abc_setup(tmp_path)      # no Galactic Community at all
+    lobby = in_lobby(guild, 101)
+    tzynn.join(guild.members[102])                     # 103 isn't in voice
+
+    moved, invited = asyncio.run(bot.start_announcement())
+    assert (moved, invited) == (2, 1)
+    galcom = voice_channels(guild)[GALCOM]
+    assert allowed(galcom) == {999, 101, 102, 103}     # regardless of comms or membership
+    assert {m.id for m in galcom.members} == {101, 102}
+    assert galcom.jump_url in guild.members[103].dms[-1]
+    assert "moved 2" in announcement_start_result((moved, invited))
+    asyncio.run(bot.reconcile())                       # stays open while it runs
+    assert len(galcom.members) == 2
+
+    assert asyncio.run(bot.end_announcement()) == 2
+    assert guild.members[101].voice_channel is lobby
+    assert guild.members[102].voice_channel is tzynn
+    assert game.announcement is False and game.galcom_return == {}
+    asyncio.run(bot.reconcile())
+    assert GALCOM not in voice_channels(guild)
+    assert asyncio.run(bot.end_announcement()) is None
+    assert "No announcement" in announcement_end_result(None)
+
+
+def test_announcement_end_keeps_senators_during_a_session(tmp_path):
+    guild, bot, game, tzynn = abc_setup(tmp_path)
+    game.galcom_formed, game.galcom_session, game.galcom = True, True, {1}
+    in_lobby(guild, 101)
+    tzynn.join(guild.members[102])
+    asyncio.run(bot.start_announcement())
+    galcom = voice_channels(guild)[GALCOM]
+    asyncio.run(bot.end_announcement())
+    assert {m.id for m in galcom.members} == {101}     # the senator stays for the session
+    assert guild.members[102].voice_channel is tzynn
+    assert allowed(galcom) == {999, 101}
+
+
+def test_no_announcement_between_sessions(tmp_path):
+    guild, bot, game, _ = abc_setup(tmp_path)
+    asyncio.run(bot.end_session())
+    assert asyncio.run(bot.start_announcement()) is None
+    assert game.announcement is False

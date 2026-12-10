@@ -149,6 +149,23 @@ def test_calls_teach_empire_names_before_first_sweep():
     assert (g.countries[1].name, g.countries[1].ruler) == ("Solaris Union", "Queen Sol")
 
 
+def test_unidentified_placeholder_never_replaces_a_known_name():
+    from proxychat_core.state import CountriesChanged
+    proc = Processor(Store())
+    feed_all(proc, f"ID|{K}|13|H|Gorilla Star Empire|Gladimir Putin")
+    g = proc.store.current
+    # Around first contact the mod logs the placeholder: no rename, no change event
+    changes = feed_all(proc, f"ID|{K}|13|H|Unidentified Empire|Gladimir Putin")
+    assert g.countries[13].name == "Gorilla Star Empire"
+    assert not any(isinstance(c, CountriesChanged) for c in changes)
+    # A real rename still goes through
+    feed_all(proc, f"ID|{K}|13|H|Gorilla Star Republic|Gladimir Putin")
+    assert g.countries[13].name == "Gorilla Star Republic"
+    # With nothing better known, the placeholder is used, and replaced once the name is known
+    feed_all(proc, f"ID|{K}|14|A|Unidentified Empire|X", f"ID|{K}|14|A|Rocks|X")
+    assert g.countries[14].name == "Rocks"
+
+
 def test_galcom_members_follow_sweeps():
     from proxychat_core.protocol import GalcomJoin, GalcomMember, Home
     from proxychat_core.state import GalcomChanged, Requested

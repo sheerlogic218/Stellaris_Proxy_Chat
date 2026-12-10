@@ -2,10 +2,13 @@
 
 Standard library only (urllib), so the relay needs just two packages. TLS
 certificates are always checked. Redirects are never followed: a redirect could
-send signed requests somewhere else. Plain http:// is refused except for
-localhost with allow_insecure_local (tests and local trials).
+send signed requests somewhere else. Plain http:// is refused, except:
+- localhost with allow_insecure_local (tests and local trials)
+- private IP addresses with allow_private (the client's window, for a server
+  reached over ZeroTier, which does the encrypting)
 """
 
+import ipaddress
 import json
 import ssl
 import urllib.error
@@ -43,7 +46,14 @@ class Unreachable(RelayError):
     pass
 
 
-def check_url(url, allow_insecure_local=False):
+def _private_ip(host):
+    try:
+        return ipaddress.ip_address(host or "").is_private
+    except ValueError:
+        return False
+
+
+def check_url(url, allow_insecure_local=False, allow_private=False):
     """The server URL without a trailing slash, or RelayError if it isn't acceptable."""
     if not isinstance(url, str) or len(url) > 300:
         raise RelayError("That isn't a server address.")
@@ -51,6 +61,9 @@ def check_url(url, allow_insecure_local=False):
     local = parts.hostname in ("localhost", "127.0.0.1", "::1")
     if parts.scheme == "http" and local and allow_insecure_local:
         pass
+    elif parts.scheme == "http" and allow_private:
+        if not _private_ip(parts.hostname):
+            raise RelayError("Enter the server PC's ZeroTier IP address, like 10.20.30.40.")
     elif parts.scheme != "https" or not parts.hostname:
         raise RelayError("The server address must start with https://")
     if parts.query or parts.fragment or parts.username or parts.password:
@@ -63,17 +76,19 @@ class _NoRedirects(urllib.request.HTTPRedirectHandler):
         raise urllib.error.HTTPError(req.full_url, code, "redirects are not followed", headers, fp)
 
 
-def _opener():
-    context = ssl.create_default_context()
-    return urllib.request.build_opener(urllib.request.HTTPSHandler(context=context), _NoRedirects())
+def _opener(direct=False):
+    handlers = [urllib.request.HTTPSHandler(context=ssl.create_default_context()), _NoRedirects()]
+    if direct:   # plain http goes straight to the server, never through this PC's web proxy
+        handlers.append(urllib.request.ProxyHandler({}))
+    return urllib.request.build_opener(*handlers)
 
 
 class Client:
-    def __init__(self, server_url, key_id=None, private_key=None, allow_insecure_local=False):
-        self.base = check_url(server_url, allow_insecure_local)
+    def __init__(self, server_url, key_id=None, private_key=None, allow_insecure_local=False, allow_private=False):
+        self.base = check_url(server_url, allow_insecure_local, allow_private)
         self.key_id = key_id
         self.private_key = private_key
-        self.opener = _opener()
+        self.opener = _opener(direct=self.base.startswith("http://"))
 
     def _post(self, path, payload, signed=True):
         body = json.dumps(payload, separators=(",", ":")).encode()
@@ -96,7 +111,8 @@ class Client:
         code = e.code
         if code == 401:
             return Revoked("The server didn't accept this relay. It may have been revoked, or the pairing "
-                           "code was wrong or expired. Ask an admin for a new code with /proxychat host.")
+                           "code was wrong or expired. Ask an admin for a new code with /proxychat host. "
+                           "(This PC's clock being over a minute wrong causes it too.)")
         if code == 426:
             return UpdateNeeded("This relay is too old for the server. Please update it.")
         if code in (429, 503):

@@ -28,3 +28,9 @@ deploy/config/
 deploy/.env
 deploy/firewall.env
 deploy/backup.env
+
+# The client's zip (tools/make_client_zip.py)
+dist/
+
+# The bot window remembers the last config chosen
+gui_settings.json

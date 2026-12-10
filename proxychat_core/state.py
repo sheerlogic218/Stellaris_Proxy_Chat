@@ -20,6 +20,16 @@ COUNCIL_CHANNEL = -1
 QUADRANTS = {"NE": "North East", "NW": "North West", "SE": "South East", "SW": "South West"}
 QUADRANT_CHANNELS = {q: -2 - i for i, q in enumerate(QUADRANTS)}
 
+# What the game calls an empire seen by someone who hasn't identified it yet. The mod
+# sometimes logs it in place of the real name (around first contact), so it never
+# replaces a name already known: each flip would cost two of Discord's two channel
+# renames per ten minutes, and stall every other channel update while it waits.
+UNIDENTIFIED_NAMES = frozenset({"Unidentified Empire"})
+
+
+def placeholder_name(name):
+    return name.strip() in UNIDENTIFIED_NAMES
+
 
 @dataclass
 class Country:
@@ -58,6 +68,9 @@ class Game:
     fed_channels: dict[int, int] = field(default_factory=dict)        # federation id -> discord channel id
     galcom_formed: bool = False        # the Galactic Community exists (quadrant channels open)
     galcom_session: bool = False       # the Senate is voting (the Galactic Community channel is open)
+    # An admin called everyone into the Galactic Community channel for an announcement
+    # (/proxychat announcement): open to every claimed player, whatever their comms or membership
+    announcement: bool = False
     council: set[int] = field(default_factory=set)                    # player empires on the Galactic Council
     quadrants: dict[int, str] = field(default_factory=dict)           # country id -> "NE", "NW", "SE" or "SW"
     # While the Senate is in session: discord user id -> the voice channel they were in before
@@ -85,6 +98,7 @@ class Game:
             "fed_channels": {str(f): ch for f, ch in self.fed_channels.items()},
             "galcom_formed": self.galcom_formed,
             "galcom_session": self.galcom_session,
+            "announcement": self.announcement,
             "council": sorted(self.council),
             "quadrants": {str(c): q for c, q in self.quadrants.items()},
             "galcom_return": {str(u): ch for u, ch in self.galcom_return.items()},
@@ -105,6 +119,7 @@ class Game:
             fed_channels={int(f): ch for f, ch in d.get("fed_channels", {}).items()},
             galcom_formed=bool(d.get("galcom_formed", False)),
             galcom_session=bool(d.get("galcom_session", False)),
+            announcement=bool(d.get("announcement", False)),
             council=set(d.get("council", [])),
             quadrants={int(c): q for c, q in d.get("quadrants", {}).items() if q in QUADRANTS},
             galcom_return={int(u): ch for u, ch in d.get("galcom_return", {}).items()},
@@ -296,7 +311,10 @@ class Processor:
             self._switch(record.key, changes)
             game = self.store.game(record.key)
             old = game.countries.get(record.country)
-            new = Country(record.country, record.name, record.ruler, record.human, date)
+            name = record.name
+            if old is not None and placeholder_name(name) and old.name and not placeholder_name(old.name):
+                name = old.name
+            new = Country(record.country, name, record.ruler, record.human, date)
             if old is None or (old.name, old.ruler, old.human) != (new.name, new.ruler, new.human):
                 changes.append(CountriesChanged(record.key))
             game.countries[record.country] = new
